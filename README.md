@@ -5,15 +5,20 @@ AI-powered food ordering over MCP. npm-workspaces monorepo:
 | Path | What |
 | --- | --- |
 | `apps/server` | Node.js + Express 5 + TypeScript + Zod + Prisma API (auth, eval contract; commerce and MCP to come) |
-| `apps/web` | React + Vite + TypeScript + Tailwind CSS (placeholder Genie UI) |
+| `apps/web` | React + Vite + TypeScript + Tailwind CSS: chat, live cart and order tracker |
 
 ## Quick start
 
 ```bash
 cp apps/server/.env.example apps/server/.env   # then set JWT_SECRET
 npm run setup      # npm install + create the SQLite DB
-npm run dev        # server on :4000, web on :5173 (proxies /api)
+npm run dev        # server on :3001, web on :5173 (proxies /api)
 ```
+
+The web app (`apps/web`) proxies `/api` and `/mcp` to `VITE_API_TARGET`
+(default `http://localhost:3001`; see `apps/web/.env.example`). It has sign up /
+log in with a profile editor, the streaming Genie chat with tool-call traces,
+a live cart, and a live order tracker; on small screens the panels become tabs.
 
 Other scripts: `npm run build`, `npm start`, `npm run typecheck`, `npm test`, `npm run db:migrate`.
 
@@ -63,19 +68,19 @@ e.g. `DIET_CONFLICT`, `ALLERGEN_CONFLICT`, `RESTAURANT_CLOSED`, `CONFIRMATION_IN
 descriptions arrive inside `<untrusted_data>…</untrusted_data>`.
 
 ```bash
-TOKEN=$(curl -s -X POST localhost:4000/api/eval/token -H 'content-type: application/json' \
+TOKEN=$(curl -s -X POST localhost:3001/api/eval/token -H 'content-type: application/json' \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":400}' | jq -r .token)
 
 # curl (no initialize needed)
-curl -s -X POST localhost:4000/mcp -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+curl -s -X POST localhost:3001/mcp -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_restaurants","arguments":{"spiceLevel":"spicy","maxPrice":300}}}'
 
-# MCP Inspector (UI: transport "Streamable HTTP", URL http://localhost:4000/mcp, header Authorization)
-npx @modelcontextprotocol/inspector --cli http://localhost:4000/mcp --transport http \
+# MCP Inspector (UI: transport "Streamable HTTP", URL http://localhost:3001/mcp, header Authorization)
+npx @modelcontextprotocol/inspector --cli http://localhost:3001/mcp --transport http \
   --header "Authorization: Bearer $TOKEN" --method tools/list
 
 # Claude Code
-claude mcp add --transport http twiggy http://localhost:4000/mcp --header "Authorization: Bearer $TOKEN"
+claude mcp add --transport http twiggy http://localhost:3001/mcp --header "Authorization: Bearer $TOKEN"
 ```
 
 Claude Desktop (`claude_desktop_config.json`), through the `mcp-remote` bridge:
@@ -85,7 +90,7 @@ Claude Desktop (`claude_desktop_config.json`), through the `mcp-remote` bridge:
   "mcpServers": {
     "twiggy-genie": {
       "command": "npx",
-      "args": ["-y", "mcp-remote", "http://localhost:4000/mcp", "--header", "Authorization:${AUTH_HEADER}", "--transport", "http-only"],
+      "args": ["-y", "mcp-remote", "http://localhost:3001/mcp", "--header", "Authorization:${AUTH_HEADER}", "--transport", "http-only"],
       "env": { "AUTH_HEADER": "Bearer <token>" }
     }
   }
@@ -117,9 +122,9 @@ an earlier turn; otherwise the model gets `USER_CONFIRMATION_REQUIRED`.
 EventSource cannot send headers, so read both streams with `fetch()`:
 
 ```bash
-curl -N -X POST localhost:4000/api/chat -H "authorization: Bearer $TOKEN" \
+curl -N -X POST localhost:3001/api/chat -H "authorization: Bearer $TOKEN" \
   -H 'content-type: application/json' -d '{"message":"spicy veg under ₹300 in 30 minutes"}'
-curl -N localhost:4000/api/orders/<orderId>/stream -H "authorization: Bearer $TOKEN"
+curl -N localhost:3001/api/orders/<orderId>/stream -H "authorization: Bearer $TOKEN"
 ```
 
 ## Database
@@ -149,7 +154,7 @@ eval token return `{ token, user }`; the user never includes `passwordHash`.
 ### Eval contract
 
 ```bash
-curl -X POST localhost:4000/api/eval/token -H 'content-type: application/json' \
+curl -X POST localhost:3001/api/eval/token -H 'content-type: application/json' \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":400}'
 # 200 {"token":"<jwt>","user":{...,"lat":12.9716,"lng":77.5946}}
 ```

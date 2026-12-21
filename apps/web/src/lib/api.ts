@@ -1,0 +1,75 @@
+import type { Cart, Diet, Order, User } from "./types";
+
+const TOKEN_KEY = "twiggy.token";
+
+export const tokenStore = {
+  get: () => localStorage.getItem(TOKEN_KEY),
+  set: (t: string) => localStorage.setItem(TOKEN_KEY, t),
+  clear: () => localStorage.removeItem(TOKEN_KEY),
+};
+
+/** Error from the API, with the server's code when it sent one. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string,
+    readonly issues?: { path: string; message: string }[],
+  ) {
+    super(message);
+  }
+}
+
+/** Fired when any request comes back 401 so the app can sign out. */
+export const UNAUTHORIZED_EVENT = "twiggy:unauthorized";
+
+export function authHeaders(): Record<string, string> {
+  const token = tokenStore.get();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+export async function toApiError(res: Response): Promise<ApiError> {
+  let body: Record<string, unknown> = {};
+  try {
+    body = await res.json();
+  } catch {
+    // not JSON
+  }
+  // Auth routes send { error: message }; commerce routes send { error: CODE, message }.
+  const message = String(body.message ?? body.error ?? res.statusText ?? "Request failed");
+  const code = body.message ? String(body.error) : undefined;
+  const issues = Array.isArray(body.issues) ? (body.issues as { path: string; message: string }[]) : undefined;
+  if (res.status === 401) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+  return new ApiError(message, res.status, code, issues);
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: { ...authHeaders(), ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) throw await toApiError(res);
+  return res.json() as Promise<T>;
+}
+
+export interface ProfileInput {
+  address?: string;
+  city?: string;
+  diet?: Diet;
+  allergens?: string[];
+  defaultBudget?: number;
+}
+
+export const api = {
+  signup: (input: { email: string; password: string; name: string } & ProfileInput) =>
+    request<{ token: string; user: User }>("POST", "/api/auth/signup", input),
+  login: (email: string, password: string) => request<{ token: string; user: User }>("POST", "/api/auth/login", { email, password }),
+  me: () => request<{ user: User }>("GET", "/api/auth/me"),
+  updateProfile: (input: ProfileInput) => request<{ user: User }>("PUT", "/api/auth/profile", input),
+
+  getCart: () => request<Cart>("GET", "/api/cart"),
+  clearCart: () => request<{ cart: Cart }>("DELETE", "/api/cart"),
+  listOrders: (limit = 10) => request<{ orders: Order[] }>("GET", `/api/orders?limit=${limit}`),
+  cancelOrder: (id: string) => request<{ order: Order }>("POST", `/api/orders/${encodeURIComponent(id)}/cancel`),
+};

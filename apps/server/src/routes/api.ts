@@ -4,13 +4,14 @@
  *   GET    /api/cart               current cart
  *   DELETE /api/cart               empty the cart
  *   GET    /api/orders             recent orders (?limit=1..50)
+ *   POST   /api/orders/:id/cancel  cancel while PLACED or ACCEPTED
  *   GET    /api/orders/:id/stream  SSE live status until DELIVERED or CANCELLED
  *
  * All need `Authorization: Bearer <token>`. Browsers' EventSource cannot send
  * headers, so the UI reads the stream with fetch() and a ReadableStream.
  */
 import { Router, type NextFunction, type Request, type Response } from "express";
-import { CommerceError, clearCart, listOrders, trackOrder, viewCart, type OrderView } from "../core/commerce.js";
+import { CommerceError, cancelOrder, clearCart, listOrders, trackOrder, viewCart, type OrderView } from "../core/commerce.js";
 import { ORDER_FLOW, TERMINAL_STATUSES, subscribeToOrder, type OrderStatusEvent } from "../core/simulator.js";
 import type { OrderStatus } from "../lib/domain.js";
 import { startSse } from "../lib/sse.js";
@@ -50,6 +51,14 @@ apiRouter.get(
   requireAuth,
   handle(async (req, res) => {
     res.json(await listOrders(authedUser(req), { limit: req.query.limit ?? 10 }));
+  }),
+);
+
+apiRouter.post(
+  "/orders/:id/cancel",
+  requireAuth,
+  handle(async (req, res) => {
+    res.json(await cancelOrder(authedUser(req), { orderId: String(req.params.id) }));
   }),
 );
 

@@ -1,1 +1,47 @@
 @import "tailwindcss";
+@plugin "@tailwindcss/typography";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --color-brand-50: #fff7ed;
+  --color-brand-100: #ffedd5;
+  --color-brand-200: #fed7aa;
+  --color-brand-500: #f97316;
+  --color-brand-600: #ea580c;
+  --color-brand-700: #c2410c;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  @apply bg-stone-100 text-stone-800 antialiased;
+}
+
+/* Blinking caret while the assistant is streaming (usable with variants). */
+@utility streaming-caret {
+  &::after {
+    content: "▍";
+    margin-left: 1px;
+    animation: caret 1s steps(1) infinite;
+    color: var(--color-brand-500);
+  }
+}
+@keyframes caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+/* Pulse the cart when chat changes it. */
+@keyframes cart-flash {
+  0% {
+    box-shadow: 0 0 0 3px var(--color-brand-200);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
