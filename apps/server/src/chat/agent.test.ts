@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { TOOL_DECLARATIONS, confirmsHighValueAmount, isExplicitConfirmation, toContents } from "./agent.js";
+import { TOOL_DECLARATIONS, confirmsHighValueAmount, isExplicitConfirmation, isOpenEndedRequest, toContents } from "./agent.js";
 
 describe("isExplicitConfirmation", () => {
   it("accepts explicit confirmations", () => {
@@ -24,6 +24,19 @@ describe("confirmsHighValueAmount", () => {
   it("rejects bare confirmations, other amounts and hedges", () => {
     for (const m of ["Place it.", "yes", "ok go ahead", "Yes, confirm ₹2,000", "yes 2160 is fine", "wait, the total is too high", "no, cancel"]) {
       assert.equal(confirmsHighValueAmount(m, 2610), false, m);
+    }
+  });
+});
+
+describe("isOpenEndedRequest", () => {
+  it("flags requests that leave the choice to Genie", () => {
+    for (const m of ["I'm hungry, surprise me", "order food", "get me something nice", "Surprise me!", "anything is fine, you choose", "I'm starving"]) {
+      assert.equal(isOpenEndedRequest(m), true, m);
+    }
+  });
+  it("lets specific requests and replies through", () => {
+    for (const m of ["I'm hungry, get me a biryani", "surprise me with something spicy under ₹300", "Order Paneer Butter Masala from Lahori Darbar.", "yes, go ahead with that", "Something sweet under ₹200", "make it two"]) {
+      assert.equal(isOpenEndedRequest(m), false, m);
     }
   });
 });

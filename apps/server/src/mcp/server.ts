@@ -9,6 +9,8 @@
  *   `initialize` (handy for curl). Responses are plain JSON. GET (standalone
  *   SSE stream) and DELETE (end session) return 405, which the spec allows and
  *   MCP Inspector / mcp-remote handle.
+ * - Results: each tool declares an outputSchema (outputs.ts); successes return
+ *   it as structuredContent, plus the same JSON as text for older clients.
  * - Errors: guardrail refusals and bad arguments come back as
  *   { isError: true, content: [{ type: "text", text: '{"error":CODE,"message":...}' }] }.
  */
@@ -59,7 +61,13 @@ export function createMcpServer(user: CommerceUser): McpServer {
   for (const tool of GENIE_TOOLS) {
     server.registerTool(
       tool.name,
-      { title: tool.title, description: tool.description, inputSchema: tool.inputSchema, annotations: tool.annotations },
+      {
+        title: tool.title,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+        outputSchema: tool.outputSchema,
+        annotations: tool.annotations,
+      },
       async (args: Record<string, unknown>): Promise<CallToolResult> => {
         const result = await runTool(user, tool.name, args);
         if (!result.ok) return toolError(result.error);

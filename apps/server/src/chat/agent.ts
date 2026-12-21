@@ -9,7 +9,9 @@
  *   and the preview was shown in an earlier turn (not created in this turn);
  * - highValueConfirmed: true (orders above the high-value threshold) only
  *   counts when that message also confirms the amount ("yes, confirm ₹2,610"),
- *   not just "place it".
+ *   not just "place it";
+ * - add_to_cart is refused in a turn whose message only leaves the choice to
+ *   Genie ("surprise me", "order food"): it must suggest options and ask.
  */
 import type { Content, Part } from "@google/genai";
 import { z } from "zod";
@@ -40,6 +42,8 @@ export interface ModelStep {
   calls: ModelCall[];
   /** The model's parts exactly as returned (keeps thought signatures intact). */
   parts: Part[];
+  /** Tokens billed for this step, when the provider reports them (thinking counts as output). */
+  usage?: { inputTokens: number; outputTokens: number };
 }
 
 export interface ChatModel {
@@ -117,8 +121,43 @@ export function confirmsHighValueAmount(message: string, totalInr: number): bool
   return /\b(total|amount)\b/i.test(message);
 }
 
+const OPEN_ENDED = /\b(surprise me|you (choose|pick|decide)|your (choice|call|pick)|anything( is fine| works)?|whatever|something (nice|good|tasty)|order (some )?food|get me (some )?food|i'?m (so |really |very )?(hungry|starving))\b/gi;
+const FILLER = new Set(
+  "i im i'm me my a an the so just really very please pls plz can could you u get order some something food now quickly hey hi hello and or to for want would like need".split(" "),
+);
+
+/**
+ * Does the message only hand the choice to Genie ("I'm hungry, surprise me",
+ * "order food")? Any specific word left over ("biryani", "spicy", "₹300",
+ * "yes") makes it a real request, so this stays conservative.
+ */
+export function isOpenEndedRequest(message: string): boolean {
+  const lower = message.toLowerCase();
+  if (!OPEN_ENDED.test(lower)) return false;
+  OPEN_ENDED.lastIndex = 0;
+  const rest = lower
+    .replace(OPEN_ENDED, " ")
+    .split(/[^\p{L}\p{N}'₹]+/u)
+    .filter((w) => w && !FILLER.has(w));
+  return rest.length === 0;
+}
+
+function gateOpenEnded(state: GateState): ToolResult | null {
+  if (!state.openEnded) return null;
+  return {
+    ok: false,
+    error: {
+      error: "CLARIFY_FIRST",
+      message:
+        "The user left the choice open, so nothing may be added to the cart yet. Suggest 2–3 options that fit their diet, allergens and budget, " +
+        "then ask ONE short question about which they want.",
+    },
+  };
+}
+
 interface GateState {
   message: string;
+  openEnded: boolean;
   userConfirmed: boolean;
   previewedThisTurn: boolean;
 }
@@ -233,7 +272,7 @@ ${cartText}
 ${pendingText}
 
 ## Rules
-1. Ambiguous requests (e.g. "order food"): ask exactly ONE short clarifying question, and do not add anything to the cart yet.
+1. Ambiguous or open-ended requests ("order food", "get me something nice", "I'm hungry, surprise me"): do not pick for the user and do not add anything to the cart. Ask exactly ONE short clarifying question; you may suggest 2–3 options in it.
 2. Multi-turn edits apply to the cart: "make it two" -> add_to_cart with quantity 2; "remove that" -> add_to_cart with quantity 0; "swap the paneer for something less spicy" -> find a milder dish (get_menu with spiceLevel), add it, then set the old one to quantity 0. Use dishIds from the cart above or from view_cart.
 3. A cart holds one restaurant. If an item from another restaurant is requested, ask before using replaceCart: true.
 4. Before ordering, ALWAYS call preview_order and show the items, delivery fee and total. Then stop and wait for an explicit "yes"/"confirm". Only call place_order (with the confirmationId) after that, in a later turn.
@@ -272,7 +311,12 @@ export async function runChat(opts: {
   const { user, model, emit, signal } = opts;
   const system = await buildSystemPrompt(user);
   const contents = toContents(opts.history, opts.message);
-  const gate: GateState = { message: opts.message, userConfirmed: isExplicitConfirmation(opts.message), previewedThisTurn: false };
+  const gate: GateState = {
+    message: opts.message,
+    openEnded: isOpenEndedRequest(opts.message),
+    userConfirmed: isExplicitConfirmation(opts.message),
+    previewedThisTurn: false,
+  };
   let callSeq = 0;
 
   for (let step = 1; step <= MAX_STEPS; step++) {
@@ -294,6 +338,7 @@ export async function runChat(opts: {
       emit("tool_call", { id, name: call.name, args: call.args });
 
       const result =
+        (call.name === "add_to_cart" && gateOpenEnded(gate)) ||
         (call.name === "place_order" && (gatePlaceOrder(gate) ?? (await gateHighValue(user, gate, call.args)))) ||
         (await runTool(user, call.name, call.args));
       emit("tool_result", result.ok ? { id, name: call.name, ok: true, result: result.data } : { id, name: call.name, ok: false, error: result.error });

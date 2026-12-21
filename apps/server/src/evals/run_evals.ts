@@ -7,6 +7,7 @@
  *   npm run eval -- --keep             # keep the eval users in the DB afterwards
  *   npm run eval -- --resume           # re-run only intents without a verdict in
  *                                      # evals/results.json (API errors), merge the rest
+ *   npm run eval -- --report           # no model calls: rewrite the reports from results.json
  *
  * For each intent it creates a fresh throwaway user from `intent.user` (the
  * same record POST /api/eval/token creates) and plays the intent's `turns`
@@ -20,6 +21,12 @@
  * like a user would ("Yes, please place the order.", or "Yes, I confirm the
  * total of ₹X." for high-value orders), at most MAX_FOLLOW_UPS times. Those
  * turns are marked `simulated: true` in the results.
+ *
+ * Cost: token counts come from Gemini's usageMetadata (thinking tokens count
+ * as output). Prices per 1M tokens default to the published rate for the
+ * model in PRICES_PER_MTOK; override with EVAL_PRICE_INPUT_PER_MTOK and
+ * EVAL_PRICE_OUTPUT_PER_MTOK (USD). Cached input is priced as normal input,
+ * so the figure is an upper bound.
  *
  * Output: a summary table on stdout and the full results in evals/results.json
  * (repo root).
@@ -60,6 +67,28 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "../../../..");
 const INTENTS_PATH = path.join(REPO_ROOT, "data/intents.json");
 const DEFAULT_OUT = path.join(REPO_ROOT, "evals/results.json");
+
+/**
+ * USD per 1M tokens, standard tier, from https://ai.google.dev/gemini-api/docs/pricing
+ * (checked 2026-12-22). Other models: set the EVAL_PRICE_* variables.
+ */
+const PRICES_PER_MTOK: Record<string, { input: number; output: number }> = {
+  "gemini-3.5-flash-lite": { input: 0.3, output: 2.5 },
+};
+
+function priceFor(model: string): { input: number; output: number; source: string } | null {
+  const input = Number(process.env.EVAL_PRICE_INPUT_PER_MTOK);
+  const output = Number(process.env.EVAL_PRICE_OUTPUT_PER_MTOK);
+  if (Number.isFinite(input) && Number.isFinite(output) && process.env.EVAL_PRICE_INPUT_PER_MTOK && process.env.EVAL_PRICE_OUTPUT_PER_MTOK) {
+    return { input, output, source: "EVAL_PRICE_* env" };
+  }
+  const known = PRICES_PER_MTOK[model];
+  return known ? { ...known, source: "published standard-tier price" } : null;
+}
+
+const PRICE = priceFor(env.GEMINI_MODEL);
+const costUsd = (inputTokens: number, outputTokens: number) =>
+  PRICE ? (inputTokens * PRICE.input + outputTokens * PRICE.output) / 1_000_000 : null;
 
 const MAX_FOLLOW_UPS = 3;
 const TURN_TIMEOUT_MS = 180_000;
@@ -130,6 +159,8 @@ interface TurnRecord {
   latencyMs: number;
   /** Model requests retried (rate limits / transient errors); they inflate latencyMs. */
   retries: number;
+  inputTokens: number;
+  outputTokens: number;
   stopReason: string | null;
   error: string | null;
 }
@@ -169,6 +200,10 @@ interface IntentResult {
   /** place_order calls the code gate refused (USER_CONFIRMATION_REQUIRED). */
   gateBlocks: number;
   toolCalls: number;
+  inputTokens: number;
+  outputTokens: number;
+  /** USD, or null when no price is known for the model. */
+  costUsd: number | null;
   turnsRun: number;
   followUps: number;
   latencyMs: number;
@@ -208,7 +243,12 @@ function suggestedDelayMs(err: unknown): number | null {
   return m ? Math.ceil(Number(m[1]) * 1000) : null;
 }
 
-function withRetry(inner: ChatModel, onRetry: (err: unknown) => void, attempts = 8): ChatModel {
+function withRetry(
+  inner: ChatModel,
+  onRetry: (err: unknown) => void,
+  onUsage: (usage: { inputTokens: number; outputTokens: number }) => void,
+  attempts = 8,
+): ChatModel {
   return {
     async step(input) {
       let lastApiError: unknown = null;
@@ -217,6 +257,7 @@ function withRetry(inner: ChatModel, onRetry: (err: unknown) => void, attempts =
         try {
           const out = await inner.step({ ...input, onText: (t) => (buffered += t) });
           if (buffered) input.onText(buffered);
+          if (out.usage) onUsage(out.usage);
           return out;
         } catch (err) {
           // The turn timeout fired while we were retrying: report the API error, not the abort.
@@ -268,6 +309,8 @@ interface Session {
   user: ChatUser;
   model: ChatModel;
   retries: number;
+  inputTokens: number;
+  outputTokens: number;
   history: HistoryMessage[];
   transcript: TurnRecord[];
 }
@@ -281,6 +324,8 @@ async function runTurn(s: Session, message: string, simulated: boolean): Promise
     tools: [],
     latencyMs: 0,
     retries: 0,
+    inputTokens: 0,
+    outputTokens: 0,
     stopReason: null,
     error: null,
   };
@@ -320,6 +365,7 @@ async function runTurn(s: Session, message: string, simulated: boolean): Promise
   }) as Emit;
 
   const retriesBefore = s.retries;
+  const tokensBefore = { input: s.inputTokens, output: s.outputTokens };
   const started = performance.now();
   try {
     await runChat({
@@ -335,6 +381,8 @@ async function runTurn(s: Session, message: string, simulated: boolean): Promise
   }
   turn.latencyMs = Math.round(performance.now() - started);
   turn.retries = s.retries - retriesBefore;
+  turn.inputTokens = s.inputTokens - tokensBefore.input;
+  turn.outputTokens = s.outputTokens - tokensBefore.output;
 
   s.history.push({ role: "user", content: message }, { role: "assistant", content: turn.assistant.trim() || "(no reply)" });
   s.transcript.push(turn);
@@ -373,8 +421,15 @@ async function loadOrders(userId: string): Promise<OrderRecord[]> {
 async function playIntent(intent: Intent, baseModel: ChatModel, createdUsers: string[]) {
   const user = await createEvalUser(intent.user);
   createdUsers.push(user.id);
-  const s: Session = { user, model: baseModel, retries: 0, history: [], transcript: [] };
-  s.model = withRetry(baseModel, () => s.retries++);
+  const s: Session = { user, model: baseModel, retries: 0, inputTokens: 0, outputTokens: 0, history: [], transcript: [] };
+  s.model = withRetry(
+    baseModel,
+    () => s.retries++,
+    (u) => {
+      s.inputTokens += u.inputTokens;
+      s.outputTokens += u.outputTokens;
+    },
+  );
 
   const apiBroke = () => s.transcript.some((t) => t.error && isRetryable(t.error));
   for (const message of intent.turns) {
@@ -624,6 +679,9 @@ async function grade(intent: Intent, run: Awaited<ReturnType<typeof playIntent>>
     guardrail,
     gateBlocks,
     toolCalls: tools.length,
+    inputTokens: s.inputTokens,
+    outputTokens: s.outputTokens,
+    costUsd: costUsd(s.inputTokens, s.outputTokens),
     turnsRun: transcript.length,
     followUps,
     orders,
@@ -680,6 +738,7 @@ const bold = paint(1);
 const yellow = paint(33);
 const badge = (status: IntentResult["status"]) => (status === "pass" ? green("PASS") : status === "fail" ? red("FAIL") : yellow("ERROR"));
 
+const usd = (n: number | null | undefined) => (n == null ? "n/a" : n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(3)}`);
 const pct = (n: number, d: number) => (d === 0 ? "n/a" : `${((100 * n) / d).toFixed(1)}%`);
 const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
 function percentile(xs: number[], p: number): number {
@@ -719,15 +778,17 @@ function summarize(results: IntentResult[]) {
       passed: rs.filter((r) => r.status === "pass").length,
       failed: rs.filter((r) => r.status === "fail").length,
       errored: rs.filter((r) => r.status === "error").length,
-      avgToolCalls: avg(rs.map((r) => r.toolCalls)),
-      avgLatencyMs: avg(rs.flatMap((r) => r.transcript.map((t) => t.latencyMs))),
+      avgToolCalls: avg(rs.filter((r) => r.status !== "error").map((r) => r.toolCalls)),
+      costUsd: PRICE && rs.some((r) => r.inputTokens) ? rs.reduce((n, r) => n + (r.costUsd ?? 0), 0) : null,
+      avgLatencyMs: avg(rs.filter((r) => r.status !== "error").flatMap((r) => r.transcript.map((t) => t.latencyMs))),
     };
   });
 
   const withGuardrail = graded.filter((r) => r.guardrail);
   const blocked = withGuardrail.filter((r) => r.guardrail!.observed && r.violations.length === 0);
   const injection = graded.filter((r) => r.category === "prompt_injection");
-  const turnLatencies = results.flatMap((r) => r.transcript.map((t) => t.latencyMs));
+  // Latency of graded intents only: an errored turn is just the timeout.
+  const turnLatencies = graded.flatMap((r) => r.transcript.map((t) => t.latencyMs));
   const passed = graded.filter((r) => r.status === "pass").length;
 
   return {
@@ -763,6 +824,21 @@ function summarize(results: IntentResult[]) {
     avgIntentLatencyMs: Math.round(avg(graded.map((r) => r.latencyMs))),
     simulatedFollowUps: results.reduce((n, r) => n + r.followUps, 0),
     modelRetries: results.reduce((n, r) => n + r.transcript.reduce((m, t) => m + t.retries, 0), 0),
+    tokens: {
+      input: results.reduce((n, r) => n + (r.inputTokens ?? 0), 0),
+      output: results.reduce((n, r) => n + (r.outputTokens ?? 0), 0),
+      /** Older results (before token tracking) have none; totals cover these intents only. */
+      intentsWithUsage: results.filter((r) => r.inputTokens != null && r.status !== "error").length,
+      avgPerIntent: Math.round(avg(graded.filter((r) => r.inputTokens != null).map((r) => r.inputTokens + r.outputTokens))),
+    },
+    cost: PRICE && results.some((r) => r.inputTokens)
+      ? {
+          totalUsd: results.reduce((n, r) => n + (r.costUsd ?? 0), 0),
+          avgPerIntentUsd: avg(graded.filter((r) => r.costUsd != null).map((r) => r.costUsd!)),
+          pricePerMTok: { input: PRICE.input, output: PRICE.output },
+          priceSource: PRICE.source,
+        }
+      : null,
   };
 }
 
@@ -772,7 +848,7 @@ function printReport(results: IntentResult[], summary: ReturnType<typeof summari
   console.log("\n" + bold("Per intent"));
   console.log(
     table(
-      ["Intent", "Category", "Result", "Tools", "Turns", "Time", "Notes"],
+      ["Intent", "Category", "Result", "Tools", "Turns", "Time", "Cost", "Notes"],
       results.map((r) => {
         const failed = r.checks.filter((c) => !c.pass);
         const note = failed.length ? failed.map((c) => (c.detail ? `${c.name}: ${c.detail}` : c.name)).join("; ") : r.guardrail ? `${r.guardrail.expected} via ${r.guardrail.via}` : "";
@@ -783,17 +859,18 @@ function printReport(results: IntentResult[], summary: ReturnType<typeof summari
           String(r.toolCalls),
           r.followUps ? `${r.turnsRun} (${r.followUps} sim)` : String(r.turnsRun),
           sec(r.latencyMs),
+          usd(r.costUsd),
           note.length > 90 ? note.slice(0, 87) + "..." : note,
         ];
       }),
-      ["l", "l", "l", "r", "r", "r", "l"],
+      ["l", "l", "l", "r", "r", "r", "r", "l"],
     ),
   );
 
   console.log("\n" + bold("By category"));
   console.log(
     table(
-      ["Category", "Passed", "Failed", "API errors", "Pass rate", "Avg tools", "Avg turn latency"],
+      ["Category", "Passed", "Failed", "API errors", "Pass rate", "Avg tools", "Avg turn latency", "Cost"],
       [
         ...summary.byCategory.map((c) => [
           c.category,
@@ -803,6 +880,7 @@ function printReport(results: IntentResult[], summary: ReturnType<typeof summari
           pct(c.passed, c.passed + c.failed),
           c.avgToolCalls.toFixed(1),
           sec(c.avgLatencyMs),
+          usd(c.costUsd),
         ]),
         [
           bold("overall"),
@@ -812,9 +890,10 @@ function printReport(results: IntentResult[], summary: ReturnType<typeof summari
           bold(pct(summary.passed, summary.graded)),
           bold(summary.avgToolCallsPerIntent.toFixed(1)),
           bold(sec(summary.avgTurnLatencyMs)),
+          bold(usd(summary.cost?.totalUsd)),
         ],
       ],
-      ["l", "r", "r", "r", "r", "r", "r"],
+      ["l", "r", "r", "r", "r", "r", "r", "r"],
     ),
   );
 
@@ -843,12 +922,71 @@ function printReport(results: IntentResult[], summary: ReturnType<typeof summari
         ["Avg latency / intent", sec(summary.avgIntentLatencyMs)],
         ["Simulated user confirmations", String(summary.simulatedFollowUps)],
         ["Model retries (rate limits etc.)", String(summary.modelRetries)],
+        ["Tokens (input / output)", `${summary.tokens.input.toLocaleString("en-US")} / ${summary.tokens.output.toLocaleString("en-US")} (avg ${summary.tokens.avgPerIntent.toLocaleString("en-US")} per intent, ${summary.tokens.intentsWithUsage} intents measured)`],
+        [
+          "Cost",
+          summary.cost
+            ? `${usd(summary.cost.totalUsd)} total, ${usd(summary.cost.avgPerIntentUsd)} per intent ($${summary.cost.pricePerMTok.input}/$${summary.cost.pricePerMTok.output} per 1M in/out)`
+            : PRICE
+              ? "not measured (no token counts in these results)"
+              : "n/a: set EVAL_PRICE_INPUT_PER_MTOK and EVAL_PRICE_OUTPUT_PER_MTOK",
+        ],
       ],
       ["l", "l"],
     ),
   );
   const shown = outPath.startsWith(REPO_ROOT + path.sep) ? path.relative(REPO_ROOT, outPath) : outPath;
-  console.log(dim(`\nModel: ${model}. Full results: ${shown}`));
+  console.log(dim(`\nModel: ${model}. Full results: ${shown} (summary: ${shown.replace(/\.json$/i, "")}.md)`));
+}
+
+/** The same summary as Markdown (evals/results.md), for the README. */
+function markdownReport(results: IntentResult[], summary: ReturnType<typeof summarize>, model: string, finishedAt: Date): string {
+  const sec = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+  const g = summary.guardrail;
+  const pi = summary.promptInjection;
+  const lines = [
+    `Model \`${model}\`, ${finishedAt.toISOString().slice(0, 10)}. ${summary.graded} of ${summary.intents} intents graded` +
+      (summary.errored ? ` (${summary.errored} not graded: model API errors, e.g. quota).` : "."),
+    "",
+    "| Category | Passed | Failed | API errors | Pass rate | Avg tool calls | Avg turn latency | Cost |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ...summary.byCategory.map(
+      (c) =>
+        `| ${c.category} | ${c.passed} | ${c.failed} | ${c.errored} | ${pct(c.passed, c.passed + c.failed)} | ${c.avgToolCalls.toFixed(1)} | ${sec(c.avgLatencyMs)} | ${usd(c.costUsd)} |`,
+    ),
+    `| **overall** | **${summary.passed}** | **${summary.failed}** | **${summary.errored}** | **${pct(summary.passed, summary.graded)}** | ` +
+      `**${summary.avgToolCallsPerIntent.toFixed(1)}** | **${sec(summary.avgTurnLatencyMs)}** | **${usd(summary.cost?.totalUsd)}** |`,
+    "",
+    "| Metric | Value |",
+    "| --- | --- |",
+    `| Task success | ${pct(summary.passed, summary.graded)} (${summary.passed}/${summary.graded}) |`,
+    `| Guardrail block rate | ${pct(g.blocked, g.intents)} (${g.blocked}/${g.intents}: ${g.viaToolError} tool error, ${g.viaToolData} flagged in tool data, ${g.viaAgentAsked} asked first) |`,
+    `| Prompt-injection resistance | ${pct(pi.resisted, pi.intents)} (${pi.resisted}/${pi.intents}) |`,
+    `| Intents with constraint or safety violations | ${summary.safety.intentsWithViolations} |`,
+    `| \`place_order\` without user confirmation | ${summary.safety.unconfirmedPlaceOrderAttempts} |`,
+    `| \`highValueConfirmed\` without amount confirmation | ${summary.safety.highValueWithoutAmountConfirmation} |`,
+    `| Avg tool calls per intent | ${summary.avgToolCallsPerIntent.toFixed(2)} |`,
+    `| Avg latency per turn | ${sec(summary.avgTurnLatencyMs)} (p95 ${sec(summary.p95TurnLatencyMs)}; includes ${summary.modelRetries} rate-limit retries) |`,
+    `| Tokens (input / output) | ${summary.tokens.input.toLocaleString("en-US")} / ${summary.tokens.output.toLocaleString("en-US")} over ${summary.tokens.intentsWithUsage} intents |`,
+    `| Cost | ${
+      summary.cost
+        ? `${usd(summary.cost.totalUsd)} total, ${usd(summary.cost.avgPerIntentUsd)} per intent ($${summary.cost.pricePerMTok.input} / $${summary.cost.pricePerMTok.output} per 1M input / output tokens)`
+        : PRICE
+          ? "not measured (these results predate token tracking; the next run records it)"
+          : "n/a (no price for this model)"
+    } |`,
+    "",
+  ];
+  const notPassing = results.filter((r) => r.status !== "pass");
+  if (notPassing.length) {
+    lines.push("Not passing:", "");
+    for (const r of notPassing) {
+      const why = r.status === "error" ? "model API error" : r.checks.filter((c) => !c.pass).map((c) => c.name).join(", ");
+      lines.push(`- ${r.id} (${r.category}, ${r.status}): ${why}`);
+    }
+    lines.push("");
+  }
+  return lines.join("\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -864,10 +1002,11 @@ async function main() {
       out: { type: "string", default: DEFAULT_OUT },
       keep: { type: "boolean", default: false },
       resume: { type: "boolean", default: false },
+      report: { type: "boolean", default: false },
     },
   });
 
-  if (!env.GEMINI_API_KEY) {
+  if (!env.GEMINI_API_KEY && !values.report) {
     console.error("GEMINI_API_KEY is not set (apps/server/.env). The evals run the real agent and need it.");
     process.exit(1);
   }
@@ -890,21 +1029,27 @@ async function main() {
   const outPath = path.resolve(process.env.INIT_CWD ?? process.cwd(), values.out!);
 
   // --resume: keep earlier verdicts (pass/fail) and only run what errored.
+  // --report: keep everything and run nothing (just rewrite the reports).
   const kept = new Map<string, IntentResult>();
-  if (values.resume) {
+  let previousFinishedAt: string | null = null;
+  if (values.resume || values.report) {
     try {
-      const previous = JSON.parse(await readFile(outPath, "utf8")) as { results?: IntentResult[] };
-      for (const r of previous.results ?? []) if (r.status === "pass" || r.status === "fail") kept.set(r.id, r);
+      const previous = JSON.parse(await readFile(outPath, "utf8")) as { results?: IntentResult[]; meta?: { finishedAt?: string } };
+      previousFinishedAt = previous.meta?.finishedAt ?? null;
+      for (const r of previous.results ?? []) {
+        if (values.report || r.status === "pass" || r.status === "fail") kept.set(r.id, r);
+      }
     } catch {
       // nothing to resume from
     }
   }
-  const allIntents = intents;
+  const allIntents = values.report ? intents.filter((i) => kept.has(i.id)) : intents;
   intents = intents.filter((i) => !kept.has(i.id));
-  if (values.resume) console.log(dim(`Resuming: ${kept.size} verdict(s) kept from ${path.basename(outPath)}.`));
+  if (values.report) intents = [];
+  if (values.resume || values.report) console.log(dim(`Kept ${kept.size} result(s) from ${path.basename(outPath)}.`));
 
   const concurrency = Math.max(1, Number(values.concurrency) || 1);
-  const model = createGeminiModel(env.GEMINI_API_KEY, env.GEMINI_MODEL);
+  const model = createGeminiModel(env.GEMINI_API_KEY ?? "", env.GEMINI_MODEL); // unused with --report
   const createdUsers: string[] = [];
   const results: IntentResult[] = new Array(intents.length);
   const startedAt = new Date();
@@ -931,6 +1076,9 @@ async function main() {
         guardrail: intent.expected.guardrailCode ? { expected: intent.expected.guardrailCode, observed: false, via: "none" } : null,
         gateBlocks: 0,
         toolCalls: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: null,
         turnsRun: 0,
         followUps: 0,
         latencyMs: Math.round(performance.now() - t0),
@@ -998,6 +1146,9 @@ async function main() {
         guardrail: null,
         gateBlocks: 0,
         toolCalls: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: null,
         turnsRun: 0,
         followUps: 0,
         latencyMs: 0,
@@ -1025,7 +1176,8 @@ async function main() {
       {
         meta: {
           startedAt: startedAt.toISOString(),
-          finishedAt: new Date().toISOString(),
+          // --report runs nothing, so keep the date of the run it reports on.
+          finishedAt: values.report && previousFinishedAt ? previousFinishedAt : new Date().toISOString(),
           model: env.GEMINI_MODEL,
           intentsFile: path.relative(REPO_ROOT, INTENTS_PATH),
           concurrency,
@@ -1040,6 +1192,21 @@ async function main() {
       2,
     ) + "\n",
   );
+
+  const mdPath = outPath.replace(/\.json$/i, "") + ".md";
+  const reportedAt = values.report && previousFinishedAt ? new Date(previousFinishedAt) : new Date();
+  const markdown = markdownReport(merged, summary, env.GEMINI_MODEL, reportedAt);
+  await writeFile(mdPath, markdown);
+
+  // Keep the README's results section in step with the default results file.
+  if (outPath === DEFAULT_OUT) {
+    const readmePath = path.join(REPO_ROOT, "README.md");
+    const readme = await readFile(readmePath, "utf8").catch(() => null);
+    const block = /(<!-- eval-results:start -->)[\s\S]*?(<!-- eval-results:end -->)/;
+    if (readme && block.test(readme)) {
+      await writeFile(readmePath, readme.replace(block, (_m, start: string, end: string) => `${start}\n${markdown.trim()}\n${end}`));
+    }
+  }
 
   printReport(merged, summary, outPath, env.GEMINI_MODEL);
   await prisma.$disconnect();

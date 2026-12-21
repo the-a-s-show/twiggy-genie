@@ -36,7 +36,16 @@ export function createGeminiModel(apiKey: string, model: string): ChatModel {
       const parts: Part[] = [];
       const calls: ModelCall[] = [];
       let text = "";
+      let usage: { inputTokens: number; outputTokens: number } | undefined;
       for await (const chunk of stream) {
+        // Cumulative per response; the last chunk carries the final counts.
+        const u = chunk.usageMetadata;
+        if (u) {
+          usage = {
+            inputTokens: (u.promptTokenCount ?? 0) + (u.toolUsePromptTokenCount ?? 0),
+            outputTokens: (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0),
+          };
+        }
         for (const part of chunk.candidates?.[0]?.content?.parts ?? []) {
           parts.push(part);
           if (part.text && !part.thought) {
@@ -48,7 +57,7 @@ export function createGeminiModel(apiKey: string, model: string): ChatModel {
           }
         }
       }
-      return { text, calls, parts: compactParts(parts) };
+      return { text, calls, parts: compactParts(parts), usage };
     },
   };
 }
