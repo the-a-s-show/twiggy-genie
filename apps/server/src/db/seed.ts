@@ -18,11 +18,11 @@
  * appear in the dataset are removed (restaurants that have orders are kept
  * and marked closed).
  */
-import "dotenv/config";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import "./load-env.js";
 import { CITY_COORDS } from "../lib/cities.js";
 import type { Diet, SpiceLevel } from "../lib/domain.js";
 import { stringifyStringArray } from "../lib/json.js";

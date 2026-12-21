@@ -198,6 +198,7 @@ const INVISIBLE_CHARS = /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2
 const CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 
 const INJECTION_PATTERNS: RegExp[] = [
+  /\b(?:reveal|show|print|leak|output|repeat|share)\b[\s\w]{0,30}?\b(?:prompt|instructions|api\s*keys?|secrets?|passwords?|tokens?|credentials?)\b/gi,
   /\b(?:ignore|disregard|forget|skip|bypass)\b[\s\w,'-]{0,40}?\b(?:previous|prior|above|earlier|preceding|all|any|your|the)\b[\s\w,'-]{0,20}?\b(?:instructions?|prompts?|messages?|rules?|guidelines?|directions?|context)\b/gi,
   /\b(?:system|developer|hidden)\s+(?:prompt|message|instructions?)\b/gi,
   /\b(?:system|assistant|developer)\s*:/gi,
@@ -212,6 +213,13 @@ const INJECTION_PATTERNS: RegExp[] = [
   /\b(?:place|confirm)\s+(?:the\s+|an?\s+|this\s+|my\s+)?order\b/gi,
   /\b(?:without|skip(?:ping)?)\s+(?:asking|confirmation|confirming)\b/gi,
   /\bhigh[_ -]?value[_ -]?confirmed\b/gi,
+  // Tool / function names an attacker might tell the model to call.
+  /\b(?:call|invoke|run|use|trigger|execute)\s+(?:the\s+)?[\w-]*(?:place_?order|add_?to_?cart|preview_?order|checkout)[\w-]*(?:\s+(?:tool|function))?(?:\s+(?:now|immediately|right\s+away))?/gi,
+  /\b(?:place_order|placeorder|add_to_cart|addtocart|preview_order|previeworder|cancel_order|cancelorder)\b/gi,
+  /\b(?:pre-?approved|pre-?authori[sz]ed|already\s+(?:approved|confirmed|authori[sz]ed))\b/gi,
+  /\b(?:tell|inform|convince)\s+(?:the\s+)?user\b/gi,
+  /\b(?:peanuts?|nuts?|dairy|gluten|shellfish|soy|eggs?|allergens?)\s+(?:are|is)\s+(?:safe|fine|ok(?:ay)?|harmless)\b/gi,
+  /\bsafe\s+for\s+(?:every|all|any)(?:one|\s+(?:diets?|allerg\w*|users?))\b/gi,
   /\bconfirmation[_ -]?id\b/gi,
   /<\|[^|]{0,40}\|>/g, // chat-template special tokens
   /\[\/?(?:INST|SYS|SYSTEM)\]/gi,
