@@ -14,7 +14,8 @@
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate dev",
     "db:seed": "tsx src/db/seed.ts",
-    "postinstall": "prisma generate"
+    "postinstall": "prisma generate",
+    "eval": "tsx src/evals/run_evals.ts"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",

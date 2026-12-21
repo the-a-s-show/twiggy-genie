@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { TOOL_DECLARATIONS, isExplicitConfirmation, toContents } from "./agent.js";
+import { TOOL_DECLARATIONS, confirmsHighValueAmount, isExplicitConfirmation, toContents } from "./agent.js";
 
 describe("isExplicitConfirmation", () => {
   it("accepts explicit confirmations", () => {
@@ -11,6 +11,19 @@ describe("isExplicitConfirmation", () => {
   it("rejects questions, edits and hedges", () => {
     for (const m of ["order food", "what's in my cart?", "no", "yes but wait", "make it two", "yes, change it to paneer instead", "not yet", "cancel that order", "Remove the raita and place the order"]) {
       assert.equal(isExplicitConfirmation(m), m === "Remove the raita and place the order", m);
+    }
+  });
+});
+
+describe("confirmsHighValueAmount", () => {
+  it("accepts a confirmation of this amount", () => {
+    for (const m of ["Yes, I confirm the total of ₹2,610.", "yes confirm 2610", "Confirm ₹2,610, go ahead", "Yes, I confirm the amount", "ok, the total is fine, place it"]) {
+      assert.equal(confirmsHighValueAmount(m, 2610), true, m);
+    }
+  });
+  it("rejects bare confirmations, other amounts and hedges", () => {
+    for (const m of ["Place it.", "yes", "ok go ahead", "Yes, confirm ₹2,000", "yes 2160 is fine", "wait, the total is too high", "no, cancel"]) {
+      assert.equal(confirmsHighValueAmount(m, 2610), false, m);
     }
   });
 });

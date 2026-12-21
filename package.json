@@ -19,7 +19,8 @@
     "db:push": "npm run db:push -w apps/server",
     "db:generate": "npm run db:generate -w apps/server",
     "db:seed": "npm run db:seed -w apps/server",
-    "setup": "npm install && npm run db:push"
+    "setup": "npm install && npm run db:push",
+    "eval": "npm run eval -w apps/server --"
   },
   "devDependencies": {
     "concurrently": "^9.2.1"
