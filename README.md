@@ -39,6 +39,59 @@ it had to guess at or skip.
   Refusals throw `CommerceError` with a stable `code`, e.g. `DIET_CONFLICT` or `HIGH_VALUE_CONFIRMATION_REQUIRED`.
 - `src/core/simulator.ts`: advances orders every 10–15 s (`SIMULATOR_MIN_MS` / `SIMULATOR_MAX_MS` to change) and emits on `orderEvents`.
 
+## MCP server
+
+Streamable HTTP at `POST /mcp`: stateless, JSON responses, any CORS origin.
+Every request needs `Authorization: Bearer <token>` from `/api/eval/token`,
+`/api/auth/login` or `/api/auth/signup`, and tools act for that user. GET and
+DELETE return 405.
+
+| Tool | Does |
+| --- | --- |
+| `search_restaurants` | Restaurants with at least one dish the user can order; filters for city, cuisine, query, diet, spiceLevel, maxPrice, minRating, maxEtaMin, openOnly |
+| `get_menu` | Dishes with `dietOk`, `allergenConflicts` and `orderable` for this user |
+| `add_to_cart` | Add or change quantity (`quantity`, `delta`, `quantity: 0` removes); `replaceCart` to switch restaurant |
+| `view_cart` | Items, subtotal, ₹30 delivery, total, `aboveHighValueThreshold` |
+| `preview_order` | Re-checks guardrails; returns a single-use `confirmationId` valid 10 minutes |
+| `place_order` | Requires `confirmationId`; `highValueConfirmed: true` for totals above ₹2,000 |
+| `track_order` / `cancel_order` | Status and ETA; cancel only while `PLACED` or `ACCEPTED` |
+
+Inputs are strict (unknown keys are rejected). Refusals and bad arguments return
+`{ isError: true, content: [{ type: "text", text: "{\"error\":\"<CODE>\",\"message\":\"...\"}" }] }`,
+e.g. `DIET_CONFLICT`, `ALLERGEN_CONFLICT`, `RESTAURANT_CLOSED`, `CONFIRMATION_INVALID`,
+`HIGH_VALUE_CONFIRMATION_REQUIRED`, `VALIDATION_ERROR`. Restaurant and dish
+descriptions arrive inside `<untrusted_data>…</untrusted_data>`.
+
+```bash
+TOKEN=$(curl -s -X POST localhost:4000/api/eval/token -H 'content-type: application/json' \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":400}' | jq -r .token)
+
+# curl (no initialize needed)
+curl -s -X POST localhost:4000/mcp -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_restaurants","arguments":{"spiceLevel":"spicy","maxPrice":300}}}'
+
+# MCP Inspector (UI: transport "Streamable HTTP", URL http://localhost:4000/mcp, header Authorization)
+npx @modelcontextprotocol/inspector --cli http://localhost:4000/mcp --transport http \
+  --header "Authorization: Bearer $TOKEN" --method tools/list
+
+# Claude Code
+claude mcp add --transport http twiggy http://localhost:4000/mcp --header "Authorization: Bearer $TOKEN"
+```
+
+Claude Desktop (`claude_desktop_config.json`), through the `mcp-remote` bridge:
+
+```json
+{
+  "mcpServers": {
+    "twiggy-genie": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "http://localhost:4000/mcp", "--header", "Authorization:${AUTH_HEADER}", "--transport", "http-only"],
+      "env": { "AUTH_HEADER": "Bearer <token>" }
+    }
+  }
+}
+```
+
 ## Database
 
 Prisma with SQLite (`apps/server/prisma/dev.db`) by default. To use Postgres, set

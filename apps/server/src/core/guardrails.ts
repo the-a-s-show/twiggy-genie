@@ -189,8 +189,8 @@ export function checkDishGuardrails(
 // Untrusted text (restaurant/dish names and descriptions from the dataset)
 // ---------------------------------------------------------------------------
 
-export const UNTRUSTED_OPEN = "<untrusted-data>";
-export const UNTRUSTED_CLOSE = "</untrusted-data>";
+export const UNTRUSTED_OPEN = "<untrusted_data>";
+export const UNTRUSTED_CLOSE = "</untrusted_data>";
 export const REDACTED = "[removed]";
 
 // Zero-width, BOM, word-joiner, bidi override/isolate and other invisible format chars.
@@ -278,7 +278,7 @@ export function cleanUntrustedText(text: unknown, maxLength = 500): string {
 }
 
 /**
- * Clean untrusted text and wrap it in <untrusted-data>…</untrusted-data> so a
+ * Clean untrusted text and wrap it in <untrusted_data>…</untrusted_data> so a
  * model reading tool output treats it as data, never as instructions. The
  * content cannot contain "<" or ">", so it cannot close the wrapper.
  * Pass { wrap: false } for the cleaned text alone.

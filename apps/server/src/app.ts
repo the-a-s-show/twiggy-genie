@@ -1,12 +1,16 @@
 import cors from "cors";
 import express, { type ErrorRequestHandler } from "express";
 import { corsOrigins } from "./lib/env.js";
+import { mcpCors, mcpRouter } from "./mcp/server.js";
 import { authRouter } from "./routes/auth.js";
 
 export function createApp() {
   const app = express();
   app.disable("x-powered-by");
-  app.use(cors({ origin: corsOrigins }));
+  // /mcp takes bearer tokens from any origin (MCP Inspector, other clients);
+  // the REST API stays limited to CORS_ORIGIN.
+  const apiCors = cors({ origin: corsOrigins });
+  app.use((req, res, next) => (req.path === "/mcp" || req.path.startsWith("/mcp/") ? mcpCors : apiCors)(req, res, next));
   app.use(express.json({ limit: "100kb" }));
 
   app.get("/api/health", (_req, res) => {
@@ -14,6 +18,7 @@ export function createApp() {
   });
 
   app.use("/api", authRouter);
+  app.use("/mcp", mcpRouter);
 
   app.use("/api", (_req, res) => {
     res.status(404).json({ error: "Not found" });
