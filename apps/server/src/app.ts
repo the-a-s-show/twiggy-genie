@@ -2,9 +2,16 @@ import cors from "cors";
 import express, { type ErrorRequestHandler } from "express";
 import { corsOrigins } from "./lib/env.js";
 import { mcpCors, mcpRouter } from "./mcp/server.js";
+import { apiRouter } from "./routes/api.js";
 import { authRouter } from "./routes/auth.js";
+import { createChatRouter, type ModelProvider } from "./routes/chat.js";
 
-export function createApp() {
+export interface AppOptions {
+  /** Chat model override (tests); defaults to Gemini when GEMINI_API_KEY is set. */
+  chatModel?: ModelProvider;
+}
+
+export function createApp(options: AppOptions = {}) {
   const app = express();
   app.disable("x-powered-by");
   // /mcp takes bearer tokens from any origin (MCP Inspector, other clients);
@@ -18,6 +25,8 @@ export function createApp() {
   });
 
   app.use("/api", authRouter);
+  app.use("/api", apiRouter);
+  app.use("/api", createChatRouter(options.chatModel));
   app.use("/mcp", mcpRouter);
 
   app.use("/api", (_req, res) => {

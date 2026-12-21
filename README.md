@@ -92,6 +92,36 @@ Claude Desktop (`claude_desktop_config.json`), through the `mcp-remote` bridge:
 }
 ```
 
+## Web API and chat
+
+All need `Authorization: Bearer <token>`.
+
+| Method | Path | |
+| --- | --- | --- |
+| GET | `/api/cart` | Current cart |
+| DELETE | `/api/cart` | Empty the cart |
+| GET | `/api/orders` | Recent orders (`?limit=1..50`) |
+| GET | `/api/orders/:id/stream` | SSE: `status` on connect (with the full `order`) and on every change, then `done` at `DELIVERED`/`CANCELLED` |
+| POST | `/api/chat` | SSE: the Genie agent (Gemini + the 8 MCP tools) |
+
+`POST /api/chat` takes `{ message, history?: [{ role: "user" | "assistant", content }] }`
+and streams `token`, `tool_call`, `tool_result`, `cart_updated`, `order_placed`,
+`error` and finally `done`. Set `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`,
+default `gemini-3.8-flash`) in `apps/server/.env`; without a key it answers
+`503 { "error": "LLM_NOT_CONFIGURED" }`.
+
+Besides the prompt rules, the server only runs `place_order` from chat when the
+user's latest message is an explicit confirmation and the preview was shown in
+an earlier turn; otherwise the model gets `USER_CONFIRMATION_REQUIRED`.
+
+EventSource cannot send headers, so read both streams with `fetch()`:
+
+```bash
+curl -N -X POST localhost:4000/api/chat -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' -d '{"message":"spicy veg under ₹300 in 30 minutes"}'
+curl -N localhost:4000/api/orders/<orderId>/stream -H "authorization: Bearer $TOKEN"
+```
+
 ## Database
 
 Prisma with SQLite (`apps/server/prisma/dev.db`) by default. To use Postgres, set

@@ -8,6 +8,12 @@ const EnvSchema = z.object({
   JWT_SECRET: z.string().min(16, "JWT_SECRET must be at least 16 characters"),
   JWT_EXPIRES_IN: z.string().default("7d"),
   CORS_ORIGIN: z.string().default("http://localhost:5173"),
+  /** Optional: without it the server runs and POST /api/chat answers 503. */
+  GEMINI_API_KEY: z
+    .string()
+    .optional()
+    .transform((v) => (v && v.trim() ? v.trim() : undefined)),
+  GEMINI_MODEL: z.string().min(1).default("gemini-3.8-flash"),
 });
 
 const parsed = EnvSchema.safeParse(process.env);
