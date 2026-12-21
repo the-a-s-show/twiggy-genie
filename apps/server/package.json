@@ -9,9 +9,11 @@
     "build": "prisma generate && tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --test \"src/**/*.test.ts\"",
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate dev",
+    "db:seed": "tsx src/db/seed.ts",
     "postinstall": "prisma generate"
   },
   "dependencies": {
@@ -31,5 +33,8 @@
     "prisma": "^6.19.3",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3"
+  },
+  "prisma": {
+    "seed": "tsx src/db/seed.ts"
   }
 }

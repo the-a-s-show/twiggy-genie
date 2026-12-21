@@ -15,7 +15,29 @@ npm run setup      # npm install + create the SQLite DB
 npm run dev        # server on :4000, web on :5173 (proxies /api)
 ```
 
-Other scripts: `npm run build`, `npm start`, `npm run typecheck`, `npm run db:migrate`.
+Other scripts: `npm run build`, `npm start`, `npm run typecheck`, `npm test`, `npm run db:migrate`.
+
+## Seeding
+
+Put the dataset in `./data` (JSON, JSONL or CSV; restaurants with nested
+menus, or separate restaurant and dish files linked by id or name), then:
+
+```bash
+npm run db:seed              # idempotent upsert; keeps users, carts and orders
+npm run db:seed -- --reset   # wipe catalog, carts and orders first
+```
+
+Diets are normalised to `veg | jain | eggetarian | nonveg` (unknown labels
+become `nonveg`, the safe choice), spice to `none | mild | medium | spicy`,
+and allergens to lower-case arrays. The seed prints a warning for each record
+it had to guess at or skip.
+
+## Core
+
+- `src/core/guardrails.ts`: pure diet, allergen, ₹2,000 and untrusted-text checks (unit tested).
+- `src/core/commerce.ts`: `fn(user, args)` operations for search, menu, cart, preview, order, track and cancel.
+  Refusals throw `CommerceError` with a stable `code`, e.g. `DIET_CONFLICT` or `HIGH_VALUE_CONFIRMATION_REQUIRED`.
+- `src/core/simulator.ts`: advances orders every 10–15 s (`SIMULATOR_MIN_MS` / `SIMULATOR_MAX_MS` to change) and emits on `orderEvents`.
 
 ## Database
 
