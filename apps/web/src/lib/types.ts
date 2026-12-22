@@ -6,6 +6,42 @@ export type Diet = (typeof DIETS)[number];
 export const ORDER_FLOW = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"] as const;
 export type OrderStatus = (typeof ORDER_FLOW)[number] | "CANCELLED";
 
+/**
+ * The cities Twiggy delivers in. GET /api/cities is the source of truth (with
+ * restaurant counts); this list is shown while it loads or if it fails.
+ */
+export const SUPPORTED_CITIES = ["Bengaluru", "Chennai", "Delhi", "Hyderabad", "Mumbai", "Pune"] as const;
+
+export interface CityOption {
+  city: string;
+  restaurants: number;
+  openNow: number;
+}
+
+const CITY_ALIASES: Record<string, string> = {
+  bangalore: "Bengaluru",
+  bengaluru: "Bengaluru",
+  bombay: "Mumbai",
+  mumbai: "Mumbai",
+  "new delhi": "Delhi",
+  delhi: "Delhi",
+  madras: "Chennai",
+  chennai: "Chennai",
+  hyderabad: "Hyderabad",
+  pune: "Pune",
+  poona: "Pune",
+};
+
+/** The supported city a stored value means ("bangalore" -> "Bengaluru"), or null if Twiggy has none there. */
+export function matchSupportedCity(value: string | null | undefined, cities: readonly string[] = SUPPORTED_CITIES): string | null {
+  const key = (value ?? "").trim().toLowerCase();
+  if (!key) return null;
+  const direct = cities.find((c) => c.toLowerCase() === key);
+  if (direct) return direct;
+  const alias = CITY_ALIASES[key];
+  return alias && cities.includes(alias) ? alias : null;
+}
+
 export const COMMON_ALLERGENS = ["peanut", "dairy", "gluten", "nuts", "shellfish", "soy", "egg"];
 
 export interface User {

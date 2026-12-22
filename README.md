@@ -211,7 +211,7 @@ Claude Desktop (`claude_desktop_config.json`), through the `mcp-remote` bridge:
 
 ## Web API and chat
 
-All need `Authorization: Bearer <token>`, except the two public group routes.
+All need `Authorization: Bearer <token>`, except `/api/cities` and the two public group routes.
 
 | Method | Path | |
 | --- | --- | --- |
@@ -221,6 +221,7 @@ All need `Authorization: Bearer <token>`, except the two public group routes.
 | GET | `/api/orders/:id/stream` | SSE: `status` on connect (with the full `order`) and on every change, then `done` at `DELIVERED`/`CANCELLED` |
 | POST | `/api/chat` | SSE: the Genie agent (Gemini + the 8 MCP tools) |
 | POST | `/api/transcribe` | Raw audio body (`audio/webm`, `ogg`, `mp4` or `wav`, up to 4 MB) → `{ text }`, via Gemini with the same model fallback |
+| GET | `/api/cities` | **Public.** `{ cities: [{ city, restaurants, openNow }] }`: the 6 cities Twiggy delivers in, for the city picker |
 | GET | `/api/suggestions` | `{ mealPeriod, label, weatherSummary, suggestedPrompt }` for the empty chat |
 | GET | `/api/security/injections` | Security Lab: seeded restaurants with prompt-injection text, raw next to what the model gets |
 | POST | `/api/group` | Open a group order for the cart's restaurant (or `{ restaurantId }` with an empty cart): `{ code, shareUrl, group }` |

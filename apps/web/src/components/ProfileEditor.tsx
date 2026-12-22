@@ -2,7 +2,8 @@ import { Plus, X } from "lucide-react";
 import { useState, type FormEvent, type KeyboardEvent } from "react";
 import { useAuth } from "../auth";
 import { ApiError } from "../lib/api";
-import { COMMON_ALLERGENS, DIETS, type Diet } from "../lib/types";
+import { COMMON_ALLERGENS, DIETS, matchSupportedCity, type Diet } from "../lib/types";
+import { CityPicker } from "./CityPicker";
 import { OtpBadge } from "./OtpVerify";
 import { Button, Field, Modal, cx, inputClass } from "./ui";
 
@@ -75,7 +76,8 @@ export function ProfileEditor({ onClose }: { onClose: () => void }) {
   const { user, updateProfile } = useAuth();
   const [form, setForm] = useState({
     address: user?.address ?? "",
-    city: user?.city ?? "",
+    // A city Twiggy doesn't deliver in starts unselected, with a note asking to choose.
+    city: matchSupportedCity(user?.city) ?? "",
     diet: (user?.diet ?? "nonveg") as Diet,
     allergens: user?.allergens ?? [],
     defaultBudget: String(user?.defaultBudget ?? 500),
@@ -83,16 +85,21 @@ export function ProfileEditor({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const unsupportedCity = user?.city && !matchSupportedCity(user.city) ? user.city : null;
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    setBusy(true);
     setError(null);
     setFieldErrors({});
+    if (!form.city) {
+      setFieldErrors({ city: "Choose the city you want food delivered in." });
+      return;
+    }
+    setBusy(true);
     try {
       await updateProfile({
         address: form.address,
-        ...(form.city.trim() ? { city: form.city.trim() } : {}),
+        city: form.city,
         diet: form.diet,
         allergens: form.allergens,
         defaultBudget: Number(form.defaultBudget),
@@ -134,21 +141,25 @@ export function ProfileEditor({ onClose }: { onClose: () => void }) {
         <Field label="Allergens" hint="Dishes containing these are blocked." error={fieldErrors.allergens}>
           <TagInput value={form.allergens} onChange={(allergens) => setForm({ ...form, allergens })} />
         </Field>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="City" error={fieldErrors.city}>
-            <input className={inputClass} value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} placeholder="Bengaluru" />
-          </Field>
-          <Field label="Default budget (₹)" error={fieldErrors.defaultBudget}>
-            <input
-              className={inputClass}
-              type="number"
-              min={0}
-              step={50}
-              value={form.defaultBudget}
-              onChange={(e) => setForm({ ...form, defaultBudget: e.target.value })}
-            />
-          </Field>
-        </div>
+        <CityPicker
+          value={form.city}
+          onChange={(city) => {
+            setForm({ ...form, city });
+            setFieldErrors(({ city: _gone, ...rest }) => rest);
+          }}
+          error={fieldErrors.city}
+          unsupported={unsupportedCity}
+        />
+        <Field label="Default budget (₹)" error={fieldErrors.defaultBudget}>
+          <input
+            className={inputClass}
+            type="number"
+            min={0}
+            step={50}
+            value={form.defaultBudget}
+            onChange={(e) => setForm({ ...form, defaultBudget: e.target.value })}
+          />
+        </Field>
         <Field label="Delivery address" error={fieldErrors.address}>
           <textarea className={cx(inputClass, "resize-none")} rows={2} value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} />
         </Field>

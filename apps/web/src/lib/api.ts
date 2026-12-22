@@ -1,4 +1,4 @@
-import type { Cart, Diet, GroupMergeResult, GroupSummary, GroupView, Order, OrderContext, SecurityInjection, User } from "./types";
+import type { Cart, Diet, GroupMergeResult, GroupSummary, GroupView, Order, OrderContext, SecurityInjection, User, CityOption } from "./types";
 
 const TOKEN_KEY = "twiggy.token";
 
@@ -84,6 +84,7 @@ export const api = {
       {},
     ),
   otpVerify: (code: string) => request<{ verified: boolean; verifiedAt: string }>("POST", "/api/auth/otp/verify", { code }),
+  cities: () => request<{ cities: CityOption[] }>("GET", "/api/cities"),
   securityInjections: () => request<{ total: number; injections: SecurityInjection[] }>("GET", "/api/security/injections"),
 
   /** Voice fallback: the server transcribes a recorded clip. */

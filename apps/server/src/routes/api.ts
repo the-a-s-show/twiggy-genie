@@ -8,6 +8,7 @@
  *   GET    /api/orders/:id/stream  SSE live status until DELIVERED or CANCELLED
  *   GET    /api/suggestions        meal period + weather hint for the empty chat
  *   GET    /api/security/injections restaurants whose copy carries prompt injections, raw vs sanitized (demo)
+ *   GET    /api/cities             public: the cities Twiggy delivers in, with restaurant counts
  *
  * Group orders (src/core/group.ts):
  *   POST   /api/group              open a share link for the cart's restaurant (or { restaurantId })
@@ -15,7 +16,7 @@
  *   POST   /api/group/:code/items  public: { guestName, dishId, quantity }
  *   POST   /api/group/:code/merge  host: copy the items into the cart ({ skipConflicts?, replaceCart? })
  *
- * All but the two public group routes need `Authorization: Bearer <token>`. Browsers' EventSource cannot send
+ * All but /api/cities and the two public group routes need `Authorization: Bearer <token>`. Browsers' EventSource cannot send
  * headers, so the UI reads the stream with fetch() and a ReadableStream.
  */
 import { Router, type NextFunction, type Request, type Response } from "express";
@@ -28,6 +29,7 @@ import { getOrderContext } from "../lib/context.js";
 import { prisma } from "../lib/prisma.js";
 import type { OrderStatus } from "../lib/domain.js";
 import { startSse } from "../lib/sse.js";
+import { supportedCities } from "../mcp/extras.js";
 import { authedUser, requireAuth } from "../middleware/requireAuth.js";
 
 export const apiRouter = Router();
@@ -42,6 +44,15 @@ const handle =
       }
       next(err);
     });
+
+/** Public, for the signup form's city picker: the cities that have restaurants. */
+apiRouter.get(
+  "/cities",
+  handle(async (_req, res) => {
+    const cities = await supportedCities();
+    res.json({ cities: cities.map(({ city, restaurants, openNow }) => ({ city, restaurants, openNow })) });
+  }),
+);
 
 apiRouter.get(
   "/cart",

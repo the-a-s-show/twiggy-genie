@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useAuth } from "../auth";
 import { ApiError } from "../lib/api";
 import { DIETS, type Diet } from "../lib/types";
+import { CityPicker } from "./CityPicker";
 import { DIET_LABELS } from "./ProfileEditor";
 import { Button, Field, Modal, cx, inputClass } from "./ui";
 
@@ -17,9 +18,13 @@ export function AuthModal({ onClose }: { onClose?: () => void }) {
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    setBusy(true);
     setError(null);
     setFieldErrors({});
+    if (mode === "signup" && !form.city) {
+      setFieldErrors({ city: "Choose the city you want food delivered in." });
+      return;
+    }
+    setBusy(true);
     try {
       if (mode === "login") await login(form.email, form.password);
       else
@@ -28,7 +33,7 @@ export function AuthModal({ onClose }: { onClose?: () => void }) {
           email: form.email,
           password: form.password,
           diet: form.diet,
-          ...(form.city.trim() ? { city: form.city.trim() } : {}),
+          city: form.city,
         });
       onClose?.();
     } catch (err) {
@@ -82,10 +87,15 @@ export function AuthModal({ onClose }: { onClose?: () => void }) {
           />
         </Field>
         {mode === "signup" && (
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="City" error={fieldErrors.city}>
-              <input className={inputClass} value={form.city} onChange={set("city")} placeholder="Bengaluru" autoComplete="address-level2" />
-            </Field>
+          <>
+            <CityPicker
+              value={form.city}
+              onChange={(city) => {
+                setForm({ ...form, city });
+                setFieldErrors(({ city: _gone, ...rest }) => rest);
+              }}
+              error={fieldErrors.city}
+            />
             <Field label="Diet" error={fieldErrors.diet}>
               <select className={inputClass} value={form.diet} onChange={set("diet")}>
                 {DIETS.map((d) => (
@@ -95,7 +105,7 @@ export function AuthModal({ onClose }: { onClose?: () => void }) {
                 ))}
               </select>
             </Field>
-          </div>
+          </>
         )}
 
         {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
