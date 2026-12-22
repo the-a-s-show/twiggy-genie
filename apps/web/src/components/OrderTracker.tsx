@@ -82,6 +82,13 @@ function Stepper({ status }: { status: OrderStatus }) {
 
 function ActiveOrder({ order, live, onCancel }: { order: Order; live: boolean; onCancel: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  // After backing out of the question, focus goes back to "Cancel order".
+  const [backedOut, setBackedOut] = useState(false);
+  const keepOrder = () => {
+    setConfirming(false);
+    setBackedOut(true);
+  };
   const [error, setError] = useState<string | null>(null);
   const eta = new Date(order.estimatedDeliveryAt);
 
@@ -90,6 +97,7 @@ function ActiveOrder({ order, live, onCancel }: { order: Order; live: boolean; o
     setError(null);
     try {
       await onCancel();
+      setConfirming(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not cancel");
     } finally {
@@ -146,13 +154,36 @@ function ActiveOrder({ order, live, onCancel }: { order: Order; live: boolean; o
             </>
           )}
         </span>
-        {order.cancellable && (
-          <Button size="sm" variant="danger" loading={busy} onClick={() => void cancel()}>
+        {order.cancellable && !confirming && (
+          <Button size="sm" variant="danger" autoFocus={backedOut} onClick={() => setConfirming(true)}>
             <X className="size-3.5" />
             Cancel order
           </Button>
         )}
       </div>
+      {order.cancellable && confirming && (
+        // Cancelling can't be undone, so the first click only asks.
+        <div
+          role="alertdialog"
+          aria-labelledby={`cancel-q-${order.id}`}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !busy) keepOrder();
+          }}
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-red-50 px-3 py-2 ring-1 ring-red-100"
+        >
+          <p id={`cancel-q-${order.id}`} className="text-xs font-medium text-red-800">
+            Cancel this {formatInr(order.totalAmount)} order? This can't be undone.
+          </p>
+          <div className="flex gap-2">
+            <Button size="sm" variant="secondary" autoFocus disabled={busy} onClick={keepOrder}>
+              Keep order
+            </Button>
+            <Button size="sm" variant="danger" loading={busy} onClick={() => void cancel()}>
+              Yes, cancel
+            </Button>
+          </div>
+        </div>
+      )}
       {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">{error}</p>}
     </div>
   );
