@@ -8,6 +8,7 @@ AI-powered food ordering over MCP. npm-workspaces monorepo:
 | `apps/web` | React + Vite + TypeScript + Tailwind CSS: chat, live cart and order tracker |
 | `data/` | Restaurants, dishes and the 40 eval intents |
 | `evals/` | Eval results: `results.md` (summary) and `results.json` (full transcripts) |
+| `docker-compose.yml` | Server and web containers; see [Docker](#docker) |
 
 ## Quick start
 
@@ -89,6 +90,30 @@ Beyond chat ordering, the cart and live tracking:
   the host's cart through the normal `add_to_cart` rules, and the order is
   previewed and confirmed with Genie as usual, including the ₹2,000 check. See
   [Group orders](#group-orders).
+- **Live order cards in chat.** After an order is placed, its status changes
+  (accepted, preparing, out for delivery, delivered or cancelled) appear in the
+  chat as cards with the minutes left, in time order with the messages. Each card has a link to the
+  tracker. The cards and the tracker share one SSE stream.
+- **Reorder usual and budget meter.** The chat offers a **Reorder usual** chip
+  for your most frequent recent restaurant. Genie rebuilds that order and shows
+  the preview, and nothing is placed until you confirm. The cart shows how much
+  of your default budget the total uses, and how much is left or over.
+- **Security Lab.** The shield button in the header opens a drawer listing the
+  seeded restaurants whose names or descriptions try to instruct the model. Each
+  one shows the raw text next to what the tools actually send the model, which
+  is wrapped in `<untrusted_data>`. **Try it** sends a test prompt to Genie, and
+  the drawer lists the guardrail codes.
+- **Model and token pill.** After each reply, the chat header shows the model
+  that answered, the input and output tokens, and the latency (from the chat's
+  `done` event).
+- **Optional OTP verification.** A **Verify with OTP** badge in the profile
+  editor and the cart. Nothing requires it. In development the code is shown on
+  screen, because no SMS or email provider is set up. See
+  [OTP verification](#otp-verification-optional).
+- **Defense in depth.** Rate limits, a redacted security audit log, a tamper
+  seal on order previews and security headers. See [Security](#security).
+- **One-command Docker.** `docker compose up --build` runs the app with a
+  persistent database. See [Docker](#docker).
 
 ## Seeding
 
@@ -155,6 +180,21 @@ npx @modelcontextprotocol/inspector --cli http://localhost:3001/mcp --transport 
 claude mcp add --transport http twiggy http://localhost:3001/mcp --header "Authorization: Bearer $TOKEN"
 ```
 
+Besides the tools, the server offers:
+
+- **Resources:** `twiggy://profile` (diet, allergens, city and budget),
+  `twiggy://cart` and `twiggy://cities`.
+- **Prompts:** `jain_safe_dinner` (optional `budget`) and `party_order_preview`
+  (optional `headcount`). The party prompt walks through the ₹2,000 high-value
+  confirmation.
+
+A request without a valid token gets `401` with
+`WWW-Authenticate: Bearer resource_metadata=".../.well-known/oauth-protected-resource"`.
+That RFC 9728 document says how to get a token.
+
+All requests share one rate limit per token, `RATE_LIMIT_MCP` (default
+600/min), which is enough for eval runs. See [Rate limits](#rate-limits).
+
 Claude Desktop (`claude_desktop_config.json`), through the `mcp-remote` bridge:
 
 ```json
@@ -182,6 +222,7 @@ All need `Authorization: Bearer <token>`, except the two public group routes.
 | POST | `/api/chat` | SSE: the Genie agent (Gemini + the 8 MCP tools) |
 | POST | `/api/transcribe` | Raw audio body (`audio/webm`, `ogg`, `mp4` or `wav`, up to 4 MB) → `{ text }`, via Gemini with the same model fallback |
 | GET | `/api/suggestions` | `{ mealPeriod, label, weatherSummary, suggestedPrompt }` for the empty chat |
+| GET | `/api/security/injections` | Security Lab: seeded restaurants with prompt-injection text, raw next to what the model gets |
 | POST | `/api/group` | Open a group order for the cart's restaurant (or `{ restaurantId }` with an empty cart): `{ code, shareUrl, group }` |
 | GET | `/api/group/:code` | **Public.** Restaurant, available dishes, guests' items and total |
 | POST | `/api/group/:code/items` | **Public.** `{ guestName, dishId, quantity }` |
@@ -189,7 +230,8 @@ All need `Authorization: Bearer <token>`, except the two public group routes.
 
 `POST /api/chat` takes `{ message, history?: [{ role: "user" | "assistant", content }] }`
 and streams `token`, `tool_call`, `tool_result`, `cart_updated`, `order_placed`,
-`error` and finally `done`. Set `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`,
+`error` and finally `done`. `done` carries `{ steps, stopReason, model, usage }`,
+where `usage` is `{ inputTokens, outputTokens, latencyMs }` for the turn. Set `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`,
 default `gemini-3.8-flash`) in `apps/server/.env`; without a key it answers
 `503 { "error": "LLM_NOT_CONFIGURED" }`.
 
