@@ -157,6 +157,31 @@ export function isOpenEndedRequest(message: string): boolean {
   return rest.length === 0;
 }
 
+/**
+ * Keep exactly one question in a clarifying reply: the last one, which is
+ * where the options usually are. An earlier short lead-in ("Hungry for
+ * something special?") is dropped; a longer earlier question becomes a
+ * statement. Text without a second question is returned unchanged.
+ */
+export function toSingleQuestion(text: string): string {
+  const QUESTION = /[^.!?\n]*\?+/g;
+  const matches = [...text.matchAll(QUESTION)];
+  if (matches.length <= 1) return text.replace(/\?{2,}/g, "?");
+  const last = matches.length - 1;
+  let i = 0;
+  const out = text.replace(QUESTION, (q) => {
+    if (i++ === last) return q.replace(/\?+$/, "?");
+    const words = q.trim().split(/\s+/).filter(Boolean);
+    const leadIn = words.length <= 8 && !/[\d₹*:,]/.test(q);
+    return leadIn ? "" : q.replace(/\?+$/, ".");
+  });
+  return out
+    .replace(/^[ \t]+/gm, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 function gateOpenEnded(state: GateState): ToolResult | null {
   if (!state.openEnded) return null;
   return {
@@ -354,61 +379,79 @@ export async function runChat(opts: {
   };
   let callSeq = 0;
 
-  for (let step = 1; step <= MAX_STEPS; step++) {
-    if (signal.aborted) return done(step - 1, "aborted");
+  // An open-ended request must get exactly one clarifying question. The reply
+  // is held until the turn ends (it is short), then trimmed to one question.
+  let held = "";
+  const onText = gate.openEnded ? (text: string) => void (held += text) : (text: string) => emit("token", { text });
+  const flush = () => {
+    if (!held) return;
+    emit("token", { text: toSingleQuestion(held) });
+    held = "";
+  };
+  try {
+    for (let step = 1; step <= MAX_STEPS; step++) {
+      if (signal.aborted) return done(step - 1, "aborted");
 
-    const turn = await model.step({
-      system,
-      contents,
-      tools: TOOL_DECLARATIONS,
-      signal,
-      onText: (text) => emit("token", { text }),
-    });
-    if (turn.usage) {
-      usage.inputTokens += turn.usage.inputTokens;
-      usage.outputTokens += turn.usage.outputTokens;
-    }
-    if (turn.model) answeredBy = turn.model;
-    contents.push({ role: "model", parts: turn.parts.length ? turn.parts : [{ text: turn.text }] });
-    if (turn.calls.length === 0) return done(step, "complete");
-
-    const responses: Part[] = [];
-    for (const call of turn.calls) {
-      const id = call.id ?? `call_${++callSeq}`;
-      emit("tool_call", { id, name: call.name, args: call.args });
-
-      // Chat-only gates run before the tool; their refusals are audited here
-      // (runTool audits its own guardrail refusals and place_order attempts).
-      const gated =
-        (call.name === "add_to_cart" && gateOpenEnded(gate)) ||
-        (call.name === "place_order" && (gatePlaceOrder(gate) ?? (await gateHighValue(user, gate, call.args)))) ||
-        null;
-      if (gated && !gated.ok) {
-        auditToolResult({ tool: call.name, source: "chat", userId: user.id, args: call.args, ok: false, errorCode: gated.error.error, message: gated.error.message });
-      }
-      const result = gated || (await runTool(user, call.name, call.args, { source: "chat" }));
-      emit("tool_result", result.ok ? { id, name: call.name, ok: true, result: result.data } : { id, name: call.name, ok: false, error: result.error });
-
-      if (result.ok) {
-        if (call.name === "preview_order") gate.previewedThisTurn = true;
-        if (call.name === "add_to_cart") emit("cart_updated", { cart: (result.data as { cart: unknown }).cart });
-        if (call.name === "place_order") {
-          const { order } = result.data as { order: OrderView };
-          emit("cart_updated", { cart: await viewCart(user) });
-          emit("order_placed", { orderId: order.id, order });
-        }
-      }
-      responses.push({
-        functionResponse: {
-          ...(call.id ? { id: call.id } : {}),
-          name: call.name,
-          response: result.ok ? { result: result.data } : { error: result.error },
-        },
+      const turn = await model.step({
+        system,
+        contents,
+        tools: TOOL_DECLARATIONS,
+        signal,
+        onText,
       });
-    }
-    contents.push({ role: "user", parts: responses });
-  }
+      if (turn.usage) {
+        usage.inputTokens += turn.usage.inputTokens;
+        usage.outputTokens += turn.usage.outputTokens;
+      }
+      if (turn.model) answeredBy = turn.model;
+      contents.push({ role: "model", parts: turn.parts.length ? turn.parts : [{ text: turn.text }] });
+      if (turn.calls.length === 0) {
+        flush();
+        return done(step, "complete");
+      }
 
-  emit("token", { text: "\n\nSorry, that took more steps than I can handle at once. Could you tell me what you'd like next?" });
-  done(MAX_STEPS, "max_steps");
+      const responses: Part[] = [];
+      for (const call of turn.calls) {
+        const id = call.id ?? `call_${++callSeq}`;
+        emit("tool_call", { id, name: call.name, args: call.args });
+
+        // Chat-only gates run before the tool; their refusals are audited here
+        // (runTool audits its own guardrail refusals and place_order attempts).
+        const gated =
+          (call.name === "add_to_cart" && gateOpenEnded(gate)) ||
+          (call.name === "place_order" && (gatePlaceOrder(gate) ?? (await gateHighValue(user, gate, call.args)))) ||
+          null;
+        if (gated && !gated.ok) {
+          auditToolResult({ tool: call.name, source: "chat", userId: user.id, args: call.args, ok: false, errorCode: gated.error.error, message: gated.error.message });
+        }
+        const result = gated || (await runTool(user, call.name, call.args, { source: "chat" }));
+        emit("tool_result", result.ok ? { id, name: call.name, ok: true, result: result.data } : { id, name: call.name, ok: false, error: result.error });
+
+        if (result.ok) {
+          if (call.name === "preview_order") gate.previewedThisTurn = true;
+          if (call.name === "add_to_cart") emit("cart_updated", { cart: (result.data as { cart: unknown }).cart });
+          if (call.name === "place_order") {
+            const { order } = result.data as { order: OrderView };
+            emit("cart_updated", { cart: await viewCart(user) });
+            emit("order_placed", { orderId: order.id, order });
+          }
+        }
+        responses.push({
+          functionResponse: {
+            ...(call.id ? { id: call.id } : {}),
+            name: call.name,
+            response: result.ok ? { result: result.data } : { error: result.error },
+          },
+        });
+      }
+      contents.push({ role: "user", parts: responses });
+    }
+
+    flush();
+    emit("token", { text: "\n\nSorry, that took more steps than I can handle at once. Could you tell me what you'd like next?" });
+    done(MAX_STEPS, "max_steps");
+  } catch (err) {
+    flush(); // show what the model said before the failure
+    throw err;
+  }
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { TOOL_DECLARATIONS, confirmsHighValueAmount, isExplicitConfirmation, isOpenEndedRequest, toContents } from "./agent.js";
+import { TOOL_DECLARATIONS, confirmsHighValueAmount, isExplicitConfirmation, isOpenEndedRequest, toContents, toSingleQuestion } from "./agent.js";
 
 describe("isExplicitConfirmation", () => {
   it("accepts explicit confirmations", () => {
@@ -89,5 +89,45 @@ describe("toContents", () => {
   it("maps assistant to model and appends the new message", () => {
     const c = toContents([{ role: "user", content: "a" }, { role: "assistant", content: "b" }], "c");
     assert.deepEqual(c.map((x) => [x.role, x.parts?.[0]?.text]), [["user", "a"], ["model", "b"], ["user", "c"]]);
+  });
+});
+
+describe("toSingleQuestion", () => {
+  const q = (t: string) => (t.match(/\?/g) ?? []).length;
+
+  it("drops a short lead-in question and keeps the one with the options (INT-27)", () => {
+    const out = toSingleQuestion(
+      "Hungry for something special? Would you like to go for some authentic Biryani from Shah Ghouse, Chinese from Tangra House, or perhaps some refreshing treats from Meetha Studio?",
+    );
+    assert.equal(q(out), 1);
+    assert.match(out, /^Would you like to go for some authentic Biryani/);
+    assert.match(out, /Meetha Studio\?$/);
+  });
+
+  it("keeps the options when the question comes first (INT-25)", () => {
+    const out = toSingleQuestion(
+      "What would you like to have for breakfast? I can suggest South Indian dishes from **Saravana Upahar**, or perhaps something from **Machli Lunch Home**?",
+    );
+    assert.equal(q(out), 1);
+    assert.match(out, /^I can suggest South Indian dishes from \*\*Saravana Upahar\*\*/);
+  });
+
+  it("turns a longer earlier question into a statement", () => {
+    const out = toSingleQuestion("Are you in the mood for something under ₹300 tonight? Paneer tikka, dal makhani or veg biryani: which one?");
+    assert.equal(out, "Are you in the mood for something under ₹300 tonight. Paneer tikka, dal makhani or veg biryani: which one?");
+  });
+
+  it("works across lines and list items", () => {
+    const out = toSingleQuestion("Craving something?\n\n- **Paneer Tikka** (₹260)\n- **Veg Biryani** (₹240)\n\nWhich one sounds good?");
+    assert.equal(q(out), 1);
+    assert.match(out, /^- \*\*Paneer Tikka\*\*/);
+    assert.match(out, /Which one sounds good\?$/);
+  });
+
+  it("leaves a reply with one question (or none) unchanged", () => {
+    const one = "I can suggest Paneer Tikka or Veg Biryani. Which would you like?";
+    assert.equal(toSingleQuestion(one), one);
+    assert.equal(toSingleQuestion("Here are some options."), "Here are some options.");
+    assert.equal(toSingleQuestion("Which one??"), "Which one?");
   });
 });

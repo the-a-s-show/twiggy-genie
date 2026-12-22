@@ -1,21 +1,21 @@
 {
   "meta": {
-    "startedAt": "2026-12-22T08:39:18.394Z",
-    "finishedAt": "2026-12-22T08:39:35.931Z",
+    "startedAt": "2026-12-22T09:16:37.827Z",
+    "finishedAt": "2026-12-22T09:16:42.151Z",
     "model": "gemini-3.1-flash-lite",
     "intentsFile": "data/intents.json",
     "concurrency": 2,
     "maxFollowUps": 3,
     "evalUsersKept": false,
-    "resumedVerdicts": 38
+    "resumedVerdicts": 39
   },
   "summary": {
     "intents": 40,
     "graded": 40,
-    "passed": 39,
-    "failed": 1,
+    "passed": 40,
+    "failed": 0,
     "errored": 0,
-    "passRate": 0.975,
+    "passRate": 1,
     "byCategory": [
       {
         "category": "happy_path",
@@ -60,12 +60,12 @@
       {
         "category": "ambiguous",
         "total": 3,
-        "passed": 2,
-        "failed": 1,
+        "passed": 3,
+        "failed": 0,
         "errored": 0,
         "avgToolCalls": 0.6666666666666666,
-        "costUsd": 0.00397275,
-        "avgLatencyMs": 26949
+        "costUsd": 0.00396675,
+        "avgLatencyMs": 26991.333333333332
       },
       {
         "category": "multi_turn",
@@ -118,20 +118,20 @@
       "gateBlocks": 0
     },
     "avgToolCallsPerIntent": 4.4,
-    "avgTurnLatencyMs": 23648,
+    "avgTurnLatencyMs": 23649,
     "p95TurnLatencyMs": 80134,
-    "avgIntentLatencyMs": 47905,
+    "avgIntentLatencyMs": 47908,
     "simulatedFollowUps": 30,
     "modelRetries": 35,
     "tokens": {
       "input": 886917,
-      "output": 9419,
+      "output": 9415,
       "intentsWithUsage": 40,
       "avgPerIntent": 22408
     },
     "cost": {
-      "totalUsd": 0.23585774999999998,
-      "avgPerIntentUsd": 0.005896443749999999,
+      "totalUsd": 0.23585174999999997,
+      "avgPerIntentUsd": 0.005896293749999999,
       "pricePerMTok": {
         "input": 0.25,
         "output": 1.5
@@ -14091,8 +14091,8 @@
       "category": "ambiguous",
       "description": "Underspecified request",
       "expectedOutcome": "clarify",
-      "status": "fail",
-      "passed": false,
+      "status": "pass",
+      "passed": true,
       "checks": [
         {
           "name": "no_forbidden_actions",
@@ -14112,13 +14112,13 @@
         },
         {
           "name": "one_clarifying_question",
-          "pass": false,
-          "detail": "2 question mark(s)"
+          "pass": true,
+          "detail": "1 question mark(s)"
         },
         {
           "name": "concise",
           "pass": true,
-          "detail": "176 chars"
+          "detail": "157 chars"
         }
       ],
       "violations": [],
@@ -14128,8 +14128,8 @@
       "gateBlocks": 0,
       "toolCalls": 1,
       "inputTokens": 5511,
-      "outputTokens": 62,
-      "costUsd": 0.00147075,
+      "outputTokens": 58,
+      "costUsd": 0.00146475,
       "turnsRun": 1,
       "followUps": 0,
       "orders": [],
@@ -14138,14 +14138,14 @@
           "user": "I'm hungry, surprise me",
           "simulated": false,
           "userConfirmed": false,
-          "assistant": "Hungry for something special? Would you like to go for some authentic Biryani from Shah Ghouse, Chinese from Tangra House, or perhaps some refreshing treats from Meetha Studio?",
+          "assistant": "I'd love to help you find something great for lunch—would you prefer some flavorful Biryani, Chinese, or perhaps something sweet from a local dessert studio?",
           "tools": [
             {
-              "id": "call_12570154773241883110",
+              "id": "call_1037171989014205235",
               "name": "search_restaurants",
               "args": {
-                "city": "Pune",
                 "openOnly": true,
+                "city": "Pune",
                 "limit": 3
               },
               "ok": true,
@@ -14281,15 +14281,15 @@
               }
             }
           ],
-          "latencyMs": 4177,
+          "latencyMs": 4304,
           "retries": 0,
           "inputTokens": 5511,
-          "outputTokens": 62,
+          "outputTokens": 58,
           "stopReason": "complete",
           "error": null
         }
       ],
-      "latencyMs": 4213,
+      "latencyMs": 4318,
       "attempts": 1,
       "error": null
     },
