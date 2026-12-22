@@ -1,0 +1,94 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { classifyGeminiError, createGeminiModel, GeminiStallError, LlmUnavailableError } from "./gemini.js";
+
+const apiError = (code: number, extra = "") =>
+  new Error(`{"error":{"code":${code},"message":"x"${extra}}}`);
+
+describe("classifyGeminiError", () => {
+  it("reads the quota retry delay from a 429", () => {
+    const e = apiError(429, `,"details":[{"retryDelay":"18735s"}]`);
+    assert.deepEqual(classifyGeminiError(e), { reason: "quota", cooldownSec: 18735 });
+  });
+  it("uses the status field when present", () => {
+    assert.equal(classifyGeminiError(Object.assign(new Error("boom"), { status: 503 }))?.reason, "overloaded");
+  });
+  it("treats a retired model as not_found", () => {
+    assert.equal(classifyGeminiError(apiError(404))?.reason, "not_found");
+  });
+  it("does not fall back on other errors", () => {
+    assert.equal(classifyGeminiError(apiError(400)), null);
+    assert.equal(classifyGeminiError(new Error("network down")), null);
+  });
+});
+
+describe("LlmUnavailableError", () => {
+  it("keeps the API error as its cause", () => {
+    const cause = apiError(429);
+    const err = new LlmUnavailableError("quota", 60, cause);
+    assert.equal(err.cause, cause);
+    assert.equal(err.reason, "quota");
+  });
+});
+
+describe("stall timeout", () => {
+  type Behaviour = "ok" | "stall-first" | "stall-after-text";
+  const textChunk = (text: string) => ({ candidates: [{ content: { parts: [{ text }] } }] });
+
+  /** Fake @google/genai client: each model behaves as told and records whether it was aborted. */
+  function fakeClient(behaviour: Record<string, Behaviour>) {
+    const aborted: string[] = [];
+    const never = (signal: AbortSignal, model: string) =>
+      new Promise<never>((_, reject) => signal.addEventListener("abort", () => (aborted.push(model), reject(signal.reason)), { once: true }));
+    const client = {
+      models: {
+        generateContentStream: (async ({ model, config }: { model: string; config: { abortSignal: AbortSignal } }) => {
+          const mode = behaviour[model];
+          if (mode === "stall-first") await never(config.abortSignal, model);
+          return (async function* () {
+            yield textChunk(`hello from ${model}`);
+            if (mode === "stall-after-text") await never(config.abortSignal, model);
+          })();
+        }) as never,
+      },
+    };
+    return { client, aborted };
+  }
+  const step = (model: ReturnType<typeof createGeminiModel>, texts: string[] = [], signal = new AbortController().signal) =>
+    model.step({ system: "", contents: [], tools: [], signal, onText: (t) => texts.push(t) });
+
+  it("cancels a model that sends nothing and answers with the next one", async () => {
+    const { client, aborted } = fakeClient({ a: "stall-first", b: "ok" });
+    const model = createGeminiModel("k", ["a", "b"], { client, stallTimeoutMs: 50 });
+    const out = await step(model);
+    assert.equal(out.text, "hello from b");
+    assert.equal(out.model, "b");
+    assert.deepEqual(aborted, ["a"]);
+  });
+
+  it("reports overloaded when every model stalls, instead of hanging", async () => {
+    const { client } = fakeClient({ a: "stall-first", b: "stall-first" });
+    const model = createGeminiModel("k", ["a", "b"], { client, stallTimeoutMs: 50 });
+    await assert.rejects(step(model), (err: unknown) => err instanceof LlmUnavailableError && err.reason === "overloaded");
+  });
+
+  it("does not repeat text on another model when the stream stalls mid-reply", async () => {
+    const { client, aborted } = fakeClient({ a: "stall-after-text", b: "ok" });
+    const model = createGeminiModel("k", ["a", "b"], { client, stallTimeoutMs: 50 });
+    const texts: string[] = [];
+    await assert.rejects(step(model, texts), GeminiStallError);
+    assert.deepEqual(texts, ["hello from a"]);
+    assert.deepEqual(aborted, ["a"]);
+  });
+
+  it("leaves a normal stream alone", async () => {
+    const { client, aborted } = fakeClient({ a: "ok" });
+    const model = createGeminiModel("k", ["a"], { client, stallTimeoutMs: 50 });
+    assert.equal((await step(model)).text, "hello from a");
+    assert.deepEqual(aborted, []);
+  });
+
+  it("classifies a stall as overloaded", () => {
+    assert.deepEqual(classifyGeminiError(new GeminiStallError("a", 45_000)), { reason: "overloaded", cooldownSec: 30 });
+  });
+});

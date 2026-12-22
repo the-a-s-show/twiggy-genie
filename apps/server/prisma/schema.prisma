@@ -1,0 +1,197 @@
+// Twiggy Genie data model.
+//
+// Portability notes (SQLite <-> Postgres):
+// - Enum-like fields (diet, spiceLevel, status) are plain Strings, validated
+//   by Zod in src/lib/domain.ts. This keeps the schema identical on both
+//   providers.
+// - List/JSON fields (allergens, cartSnapshot, items) are JSON-encoded
+//   Strings. Use the helpers in src/lib/json.ts to read/write them.
+// To switch to Postgres: change provider to "postgresql" and DATABASE_URL.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            String   @id @default(cuid())
+  email         String   @unique
+  passwordHash  String
+  name          String
+  address       String   @default("")
+  city          String   @default("")
+  lat           Float?
+  lng           Float?
+  /// "veg" | "jain" | "eggetarian" | "nonveg"
+  diet          String   @default("nonveg")
+  /// JSON string array, e.g. ["peanut","dairy"]
+  allergens     String   @default("[]")
+  /// INR
+  defaultBudget Int      @default(500)
+  createdAt     DateTime @default(now())
+
+  cartItems     CartItem[]
+  confirmations OrderConfirmation[]
+  orders        Order[]
+  groupOrders   GroupOrder[]
+  otpChallenges OtpChallenge[]
+}
+
+model Restaurant {
+  id          String  @id @default(cuid())
+  name        String
+  description String  @default("")
+  cuisine     String
+  city        String
+  lat         Float
+  lng         Float
+  rating      Float   @default(0)
+  isOpen      Boolean @default(true)
+  /// "HH:MM" 24h local time
+  opensAt     String
+  /// "HH:MM" 24h local time
+  closesAt    String
+
+  dishes      Dish[]
+  cartItems   CartItem[]
+  orders      Order[]
+  groupOrders GroupOrder[]
+
+  @@index([city])
+}
+
+model Dish {
+  id           String  @id @default(cuid())
+  restaurantId String
+  name         String
+  description  String  @default("")
+  /// INR
+  price        Int
+  /// "veg" | "jain" | "eggetarian" | "nonveg"
+  diet         String
+  /// "none" | "mild" | "medium" | "spicy"
+  spiceLevel   String  @default("none")
+  /// JSON string array
+  allergens    String  @default("[]")
+  prepTimeMin  Int
+  isAvailable  Boolean @default(true)
+
+  restaurant      Restaurant       @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  cartItems       CartItem[]
+  groupOrderItems GroupOrderItem[]
+
+  @@index([restaurantId])
+}
+
+model CartItem {
+  id           String @id @default(cuid())
+  userId       String
+  dishId       String
+  restaurantId String
+  quantity     Int
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dish       Dish       @relation(fields: [dishId], references: [id], onDelete: Cascade)
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dishId])
+  @@index([userId])
+}
+
+model OrderConfirmation {
+  /// This is the confirmationId handed to the client/agent.
+  id                       String   @id @default(cuid())
+  userId                   String
+  /// JSON snapshot of the cart at preview time
+  cartSnapshot             String
+  /// INR
+  totalAmount              Int
+  requiresHighValueConfirm Boolean  @default(false)
+  used                     Boolean  @default(false)
+  expiresAt                DateTime
+  createdAt                DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Order {
+  id           String   @id @default(cuid())
+  userId       String
+  restaurantId String
+  /// JSON array of line items
+  items        String
+  /// INR
+  totalAmount  Int
+  /// "PLACED" | "ACCEPTED" | "PREPARING" | "OUT_FOR_DELIVERY" | "DELIVERED" | "CANCELLED"
+  status       String   @default("PLACED")
+  etaMinutes   Int
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id])
+
+  @@index([userId])
+}
+
+/// A shared link friends use to add dishes (no login) before the host merges
+/// them into their own cart. The cart and the order flow are unchanged: the
+/// host's normal guardrails, preview and confirmation still apply.
+model GroupOrder {
+  id           String   @id @default(cuid())
+  /// Short share code, e.g. "K7QH2M"
+  code         String   @unique
+  hostUserId   String
+  restaurantId String
+  /// "OPEN" | "MERGED"
+  status       String   @default("OPEN")
+  expiresAt    DateTime
+  createdAt    DateTime @default(now())
+
+  host       User             @relation(fields: [hostUserId], references: [id], onDelete: Cascade)
+  restaurant Restaurant       @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  items      GroupOrderItem[]
+
+  @@index([hostUserId])
+}
+
+model GroupOrderItem {
+  id           String   @id @default(cuid())
+  groupOrderId String
+  guestName    String
+  dishId       String
+  quantity     Int
+  createdAt    DateTime @default(now())
+
+  groupOrder GroupOrder @relation(fields: [groupOrderId], references: [id], onDelete: Cascade)
+  dish       Dish       @relation(fields: [dishId], references: [id], onDelete: Cascade)
+
+  @@index([groupOrderId])
+}
+
+/// Optional one-time-code verification (POST /api/auth/otp/request|verify).
+/// Only an HMAC of the code is stored. Never required for signup, login,
+/// /api/eval/token or /mcp. A consumed challenge marks the user as verified.
+model OtpChallenge {
+  id         String    @id @default(cuid())
+  userId     String
+  /// HMAC-SHA256(server key, "<id>:<code>"), hex
+  codeHash   String
+  attempts   Int       @default(0)
+  expiresAt  DateTime
+  /// Set when the code is used, or when a newer code replaces this one
+  consumedAt DateTime?
+  /// Set only when the right code was entered
+  verifiedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}

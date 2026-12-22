@@ -1,0 +1,58 @@
+# Twiggy Genie: API + MCP server and web app.
+#
+#   JWT_SECRET=$(openssl rand -hex 32) docker compose up --build
+#
+# Web app: http://localhost:5173 (nginx proxies /api, /mcp and /.well-known)
+# API:     http://localhost:3001 (MCP endpoint: http://localhost:3001/mcp)
+#
+# Values come from your shell or a root .env file (see README "Docker").
+name: twiggy-genie
+
+services:
+  server:
+    build:
+      context: .
+      dockerfile: apps/server/Dockerfile
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: 3001
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET, e.g. JWT_SECRET=$(openssl rand -hex 32)}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
+      DATABASE_URL: file:/var/lib/twiggy/twiggy.db
+      DATA_DIR: /app/data
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      # One proxy hop (the web container's nginx): real client IPs for rate
+      # limits and correct public URLs in OAuth metadata.
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
+      GEMINI_FALLBACK_MODELS: ${GEMINI_FALLBACK_MODELS:-gemini-3.1-flash-lite,gemini-3.5-flash}
+      GEMINI_STALL_TIMEOUT_SEC: ${GEMINI_STALL_TIMEOUT_SEC:-45}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      RATE_LIMIT_AUTH: ${RATE_LIMIT_AUTH:-50/15m}
+      RATE_LIMIT_OTP: ${RATE_LIMIT_OTP:-5/15m}
+      RATE_LIMIT_CHAT: ${RATE_LIMIT_CHAT:-30/1m}
+      RATE_LIMIT_MCP: ${RATE_LIMIT_MCP:-600/1m}
+      AUDIT_LOG: ${AUDIT_LOG:-on}
+    ports:
+      - "3001:3001"
+    volumes:
+      # SQLite database (users, carts, orders) survives restarts and rebuilds.
+      - twiggy-db:/var/lib/twiggy
+      # Seed catalog, read-only. Upserted on every start (SEED_ON_START=false to skip).
+      - ./data:/app/data:ro
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    ports:
+      - "5173:80"
+    depends_on:
+      server:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  twiggy-db:
