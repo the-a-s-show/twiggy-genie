@@ -75,7 +75,7 @@ export function createMcpServer(user: CommerceUser): McpServer {
         annotations: tool.annotations,
       },
       async (args: Record<string, unknown>): Promise<CallToolResult> => {
-        const result = await runTool(user, tool.name, args);
+        const result = await runTool(user, tool.name, args, { source: "mcp" });
         if (!result.ok) return toolError(result.error);
         return {
           content: [{ type: "text", text: JSON.stringify(result.data, null, 2) }],

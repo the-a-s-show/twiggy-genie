@@ -7,6 +7,7 @@
  * JSON Schema. Every tool delegates to commerce.ts, which
  * re-validates and enforces the hard guardrails.
  */
+import { auditToolResult, type AuditSource } from "../lib/audit.js";
 import { z } from "zod";
 import {
   CommerceError,
@@ -196,7 +197,27 @@ export const TOOLS_BY_NAME = new Map(GENIE_TOOLS.map((t) => [t.name, t]));
  * Validate and run a tool for a user. Never throws: validation failures and
  * guardrail refusals come back as { ok: false, error: { error: code, message } }.
  */
-export async function runTool(user: CommerceUser, name: string, args: unknown): Promise<ToolResult> {
+/**
+ * Run one of the 8 tools for `user`. Guardrail refusals and every place_order
+ * attempt are written to the security audit log (src/lib/audit.ts), tagged
+ * with where the call came from.
+ */
+export async function runTool(user: CommerceUser, name: string, args: unknown, ctx: { source?: AuditSource } = {}): Promise<ToolResult> {
+  const result = await runToolUnaudited(user, name, args);
+  auditToolResult({
+    tool: name,
+    source: ctx.source ?? "api",
+    userId: user.id,
+    args,
+    ok: result.ok,
+    errorCode: result.ok ? undefined : result.error.error,
+    message: result.ok ? undefined : result.error.message,
+    data: result.ok ? result.data : undefined,
+  });
+  return result;
+}
+
+async function runToolUnaudited(user: CommerceUser, name: string, args: unknown): Promise<ToolResult> {
   const tool = TOOLS_BY_NAME.get(name);
   if (!tool) return { ok: false, error: { error: "UNKNOWN_TOOL", message: `Unknown tool: ${name}` } };
 

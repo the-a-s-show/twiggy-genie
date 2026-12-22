@@ -76,6 +76,14 @@ export const api = {
   listOrders: (limit = 10) => request<{ orders: Order[] }>("GET", `/api/orders?limit=${limit}`),
   cancelOrder: (id: string) => request<{ order: Order }>("POST", `/api/orders/${encodeURIComponent(id)}/cancel`),
   suggestions: () => request<OrderContext>("GET", "/api/suggestions"),
+  otpStatus: () => request<{ verified: boolean; verifiedAt: string | null }>("GET", "/api/auth/otp/status"),
+  otpRequest: () =>
+    request<{ sent: boolean; channel: "email"; to: string; expiresAt: string; maxAttempts: number; devOtpHint?: string; note?: string }>(
+      "POST",
+      "/api/auth/otp/request",
+      {},
+    ),
+  otpVerify: (code: string) => request<{ verified: boolean; verifiedAt: string }>("POST", "/api/auth/otp/verify", { code }),
   securityInjections: () => request<{ total: number; injections: SecurityInjection[] }>("GET", "/api/security/injections"),
 
   /** Voice fallback: the server transcribes a recorded clip. */

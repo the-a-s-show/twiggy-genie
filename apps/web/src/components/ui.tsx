@@ -40,12 +40,21 @@ export function Button({
   );
 }
 
+/** Open modals, newest last. */
+const openModals: symbol[] = [];
+
 export function Modal({ title, onClose, children }: { title: string; onClose?: () => void; children: ReactNode }) {
   useEffect(() => {
     if (!onClose) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    // Only the top-most modal closes on Escape (the OTP modal can open over the profile modal).
+    const id = Symbol("modal");
+    openModals.push(id);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && openModals[openModals.length - 1] === id && onClose();
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      openModals.splice(openModals.indexOf(id), 1);
+    };
   }, [onClose]);
 
   return (

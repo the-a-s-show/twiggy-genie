@@ -5,11 +5,13 @@
  * itself with Zod (so REST, MCP and the chat agent share one contract) and
  * throws `CommerceError` with a stable `code` on any refusal.
  */
+import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Dish, Order, Restaurant } from "@prisma/client";
 import { z } from "zod";
 import { resolveCityCoords } from "../lib/cities.js";
 import { DietSchema, SpiceLevelSchema, type OrderStatus } from "../lib/domain.js";
 import { parseStringArray } from "../lib/json.js";
+import { env } from "../lib/env.js";
 import { prisma } from "../lib/prisma.js";
 import {
   HIGH_VALUE_THRESHOLD,
@@ -73,7 +75,16 @@ export type CommerceErrorCode =
   | "GROUP_CLOSED"
   | "GROUP_FORBIDDEN"
   | "GROUP_FULL"
-  | "GROUP_EMPTY";
+  | "GROUP_EMPTY"
+  // Preview -> place integrity
+  | "CART_SNAPSHOT_INVALID"
+  // Optional OTP verification (src/core/otp.ts)
+  | "OTP_DELIVERY_NOT_CONFIGURED"
+  | "OTP_COOLDOWN"
+  | "OTP_NOT_FOUND"
+  | "OTP_EXPIRED"
+  | "OTP_LOCKED"
+  | "OTP_INVALID";
 
 export class CommerceError extends Error {
   readonly code: CommerceErrorCode;
@@ -619,6 +630,65 @@ async function loadValidatedCart(user: CommerceUser): Promise<CartSnapshot> {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Preview snapshot integrity
+// ---------------------------------------------------------------------------
+
+/** Separate key from the JWT key, derived from the same secret. */
+const snapshotKey = () => createHmac("sha256", env.JWT_SECRET).update("twiggy-cart-snapshot-v1").digest();
+
+export interface SnapshotSealInput {
+  userId: string;
+  snapshot: Pick<CartSnapshot, "restaurantId" | "items" | "subtotal" | "deliveryFee" | "total">;
+  totalAmount: number;
+  requiresHighValueConfirm: boolean;
+  expiresAt: Date;
+}
+
+/**
+ * HMAC over everything place_order relies on: who, which restaurant, every
+ * line (dish, price, quantity), the totals, the high-value flag and the
+ * expiry. Stored inside the confirmation's cartSnapshot, so a confirmation
+ * edited in the database (or forged) is refused instead of placed.
+ */
+export function sealSnapshot(i: SnapshotSealInput, key: Buffer = snapshotKey()): string {
+  const lines = [...i.snapshot.items]
+    .sort((a, b) => a.dishId.localeCompare(b.dishId))
+    .map((it) => [it.dishId, it.price, it.quantity]);
+  const canonical = JSON.stringify([
+    "v1",
+    i.userId,
+    i.snapshot.restaurantId,
+    lines,
+    i.snapshot.subtotal,
+    i.snapshot.deliveryFee,
+    i.snapshot.total,
+    i.totalAmount,
+    i.requiresHighValueConfirm,
+    i.expiresAt.toISOString(),
+  ]);
+  return createHmac("sha256", key).update(canonical).digest("hex");
+}
+
+export function snapshotSealValid(i: SnapshotSealInput, seal: unknown, key: Buffer = snapshotKey()): boolean {
+  if (typeof seal !== "string" || !/^[0-9a-f]{64}$/.test(seal)) return false;
+  const expected = Buffer.from(sealSnapshot(i, key), "hex");
+  return timingSafeEqual(expected, Buffer.from(seal, "hex"));
+}
+
+/** Arithmetic a genuine snapshot always satisfies. */
+export function snapshotConsistent(s: Pick<CartSnapshot, "items" | "subtotal" | "deliveryFee" | "total">, totalAmount: number): boolean {
+  const subtotal = s.items.reduce((n, it) => n + it.price * it.quantity, 0);
+  return (
+    s.items.length > 0 &&
+    s.items.every((it) => Number.isInteger(it.quantity) && it.quantity > 0 && it.quantity <= MAX_QUANTITY_PER_ITEM && Number.isInteger(it.price) && it.price >= 0) &&
+    new Set(s.items.map((it) => it.dishId)).size === s.items.length &&
+    subtotal === s.subtotal &&
+    s.subtotal + s.deliveryFee === s.total &&
+    s.total === totalAmount
+  );
+}
+
 function sameItems(a: SnapshotItem[], b: SnapshotItem[]): boolean {
   if (a.length !== b.length) return false;
   const key = (i: SnapshotItem) => `${i.dishId}|${i.quantity}|${i.price}`;
@@ -633,13 +703,15 @@ function sameItems(a: SnapshotItem[], b: SnapshotItem[]): boolean {
 export async function previewOrder(user: CommerceUser, _rawArgs?: unknown) {
   const snapshot = await loadValidatedCart(user);
   const requiresHighValueConfirm = isHighValue(snapshot.total);
+  const expiresAt = new Date(Date.now() + CONFIRMATION_TTL_MS);
+  const seal = sealSnapshot({ userId: user.id, snapshot, totalAmount: snapshot.total, requiresHighValueConfirm, expiresAt });
   const confirmation = await prisma.orderConfirmation.create({
     data: {
       userId: user.id,
-      cartSnapshot: JSON.stringify(snapshot),
+      cartSnapshot: JSON.stringify({ ...snapshot, seal }),
       totalAmount: snapshot.total,
       requiresHighValueConfirm,
-      expiresAt: new Date(Date.now() + CONFIRMATION_TTL_MS),
+      expiresAt,
     },
   });
 
@@ -689,6 +761,34 @@ export async function placeOrder(user: CommerceUser, rawArgs: unknown) {
   if (confirmation.expiresAt.getTime() <= Date.now()) {
     throw new CommerceError("CONFIRMATION_EXPIRED", "That confirmation has expired (they last 10 minutes). Call preview_order again.", 409);
   }
+  // Integrity first: the high-value flag and the total below are only trusted once the seal matches.
+  let previewed: CartSnapshot & { seal?: unknown };
+  try {
+    previewed = JSON.parse(confirmation.cartSnapshot) as CartSnapshot & { seal?: unknown };
+  } catch {
+    previewed = null as never;
+  }
+  const sealInput = previewed && {
+    userId: user.id,
+    snapshot: previewed,
+    totalAmount: confirmation.totalAmount,
+    requiresHighValueConfirm: confirmation.requiresHighValueConfirm,
+    expiresAt: confirmation.expiresAt,
+  };
+  if (
+    !previewed ||
+    !Array.isArray(previewed.items) ||
+    !snapshotSealValid(sealInput!, previewed.seal) ||
+    !snapshotConsistent(previewed, confirmation.totalAmount) ||
+    confirmation.requiresHighValueConfirm !== isHighValue(confirmation.totalAmount)
+  ) {
+    throw new CommerceError(
+      "CART_SNAPSHOT_INVALID",
+      "This order preview could not be verified, so it can't be used to place an order. Call preview_order again and confirm the new summary.",
+      409,
+    );
+  }
+
   if (confirmation.requiresHighValueConfirm && !args.highValueConfirmed) {
     throw new CommerceError(
       "HIGH_VALUE_CONFIRMATION_REQUIRED",
@@ -700,7 +800,6 @@ export async function placeOrder(user: CommerceUser, rawArgs: unknown) {
   }
 
   // Re-validate against the live catalog: open status, availability, diet, allergens.
-  const previewed = JSON.parse(confirmation.cartSnapshot) as CartSnapshot;
   const current = await loadValidatedCart(user);
   if (
     current.restaurantId !== previewed.restaurantId ||
@@ -727,7 +826,7 @@ export async function placeOrder(user: CommerceUser, rawArgs: unknown) {
       data: {
         userId: user.id,
         restaurantId: previewed.restaurantId,
-        items: JSON.stringify(previewed.items),
+        items: JSON.stringify(previewed.items.map(({ dishId, name, price, quantity }) => ({ dishId, name, price, quantity }))),
         totalAmount: confirmation.totalAmount,
         status: "PLACED",
         etaMinutes: current.etaMinutes,

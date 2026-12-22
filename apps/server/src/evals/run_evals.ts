@@ -42,6 +42,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { compareMarkdown, parseEvalFile } from "./compare.js";
+import { setAuditEnabled } from "../lib/audit.js";
 import {
   confirmsHighValueAmount,
   isExplicitConfirmation,
@@ -1007,6 +1008,8 @@ function markdownReport(results: IntentResult[], summary: ReturnType<typeof summ
 // ---------------------------------------------------------------------------
 
 async function main() {
+  // Hundreds of guardrail audit lines would bury the report; AUDIT_LOG=on keeps them.
+  if (process.env.AUDIT_LOG !== "on") setAuditEnabled(false);
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {

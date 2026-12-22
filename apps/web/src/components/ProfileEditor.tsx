@@ -3,6 +3,7 @@ import { useState, type FormEvent, type KeyboardEvent } from "react";
 import { useAuth } from "../auth";
 import { ApiError } from "../lib/api";
 import { COMMON_ALLERGENS, DIETS, type Diet } from "../lib/types";
+import { OtpBadge } from "./OtpVerify";
 import { Button, Field, Modal, cx, inputClass } from "./ui";
 
 export const DIET_LABELS: Record<Diet, string> = {
@@ -108,6 +109,10 @@ export function ProfileEditor({ onClose }: { onClose: () => void }) {
   return (
     <Modal title="Your profile" onClose={onClose}>
       <form onSubmit={submit} className="space-y-4">
+        <div className="flex items-center justify-between rounded-lg bg-stone-50 px-3 py-2 text-xs text-stone-600 ring-1 ring-stone-200">
+          <span>Account verification</span>
+          <OtpBadge />
+        </div>
         <Field label="Diet" hint="Genie never adds a dish that doesn't fit your diet." error={fieldErrors.diet}>
           <div className="grid grid-cols-2 gap-2">
             {DIETS.map((d) => (

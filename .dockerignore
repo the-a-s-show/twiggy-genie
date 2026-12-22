@@ -1,0 +1,15 @@
+# Keep build contexts small and secrets out of images.
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+**/.env
+**/.env.*
+!**/.env.example
+**/*.db
+**/*.db-journal
+.git
+.github
+.vscode
+.DS_Store
+*.log
+evals

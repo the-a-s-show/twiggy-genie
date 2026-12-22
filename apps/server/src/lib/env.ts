@@ -19,6 +19,25 @@ const EnvSchema = z.object({
     .string()
     .default("gemini-3.1-flash-lite,gemini-3.5-flash")
     .transform((v) => v.split(",").map((m) => m.trim()).filter(Boolean)),
+
+  // --- Security ----------------------------------------------------------
+  /** Express "trust proxy": set to 1 (or a subnet) behind nginx/a load balancer so rate limits see client IPs. */
+  TRUST_PROXY: z.string().optional(),
+  /** Set to "false" to switch off rate limiting (e.g. load tests). */
+  RATE_LIMIT_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => !/^(false|0|off|no)$/i.test(v.trim())),
+  /** "<max>/<window>", window in s, m or h. Mutating /api/auth/* requests per client IP. */
+  RATE_LIMIT_AUTH: z.string().default("50/15m"),
+  /** OTP codes requested per user. */
+  RATE_LIMIT_OTP: z.string().default("5/15m"),
+  /** /api/chat and /api/transcribe turns per user. */
+  RATE_LIMIT_CHAT: z.string().default("30/1m"),
+  /** /mcp requests per bearer token (per IP without one). Generous so evaluators are never throttled. */
+  RATE_LIMIT_MCP: z.string().default("600/1m"),
+  /** Structured security audit lines on stdout: "on" (default) or "off". */
+  AUDIT_LOG: z.enum(["on", "off"]).default("on"),
 });
 
 const parsed = EnvSchema.safeParse(process.env);

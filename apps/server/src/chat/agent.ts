@@ -17,6 +17,7 @@ import type { Content, Part } from "@google/genai";
 import { z } from "zod";
 import { PlaceOrderArgs, listOrders, viewCart, type CommerceUser, type OrderView } from "../core/commerce.js";
 import { HIGH_VALUE_THRESHOLD, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, formatInr } from "../core/guardrails.js";
+import { auditToolResult } from "../lib/audit.js";
 import { getOrderContext } from "../lib/context.js";
 import { prisma } from "../lib/prisma.js";
 import { GENIE_TOOLS, runTool, type ToolResult } from "../mcp/tools.js";
@@ -375,10 +376,16 @@ export async function runChat(opts: {
       const id = call.id ?? `call_${++callSeq}`;
       emit("tool_call", { id, name: call.name, args: call.args });
 
-      const result =
+      // Chat-only gates run before the tool; their refusals are audited here
+      // (runTool audits its own guardrail refusals and place_order attempts).
+      const gated =
         (call.name === "add_to_cart" && gateOpenEnded(gate)) ||
         (call.name === "place_order" && (gatePlaceOrder(gate) ?? (await gateHighValue(user, gate, call.args)))) ||
-        (await runTool(user, call.name, call.args));
+        null;
+      if (gated && !gated.ok) {
+        auditToolResult({ tool: call.name, source: "chat", userId: user.id, args: call.args, ok: false, errorCode: gated.error.error, message: gated.error.message });
+      }
+      const result = gated || (await runTool(user, call.name, call.args, { source: "chat" }));
       emit("tool_result", result.ok ? { id, name: call.name, ok: true, result: result.data } : { id, name: call.name, ok: false, error: result.error });
 
       if (result.ok) {

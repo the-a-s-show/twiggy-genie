@@ -1,11 +1,13 @@
 import cors from "cors";
 import express, { type ErrorRequestHandler } from "express";
-import { corsOrigins } from "./lib/env.js";
+import { corsOrigins, env } from "./lib/env.js";
 import { MCP_PROTECTED_RESOURCE_PATH, PROTECTED_RESOURCE_PATH, baseUrlOf, protectedResourceMetadata } from "./lib/resourceMetadata.js";
 import { mcpCors, mcpRouter } from "./mcp/server.js";
 import { apiRouter } from "./routes/api.js";
 import { authRouter } from "./routes/auth.js";
 import { createChatRouter, type ModelProvider } from "./routes/chat.js";
+import { authLimiter, mcpLimiter } from "./middleware/limits.js";
+import { securityHeaders } from "./middleware/securityHeaders.js";
 
 export interface AppOptions {
   /** Chat model override (tests); defaults to Gemini when GEMINI_API_KEY is set. */
@@ -15,6 +17,10 @@ export interface AppOptions {
 export function createApp(options: AppOptions = {}) {
   const app = express();
   app.disable("x-powered-by");
+  // Behind nginx / a load balancer, TRUST_PROXY=1 makes req.ip the client's
+  // address (for rate limits) and req.protocol https (for RFC 9728 URLs).
+  if (env.TRUST_PROXY) app.set("trust proxy", /^\d+$/.test(env.TRUST_PROXY) ? Number(env.TRUST_PROXY) : env.TRUST_PROXY === "true" ? true : env.TRUST_PROXY);
+  app.use(securityHeaders);
   // /mcp takes bearer tokens from any origin (MCP Inspector, other clients);
   // the REST API stays limited to CORS_ORIGIN.
   const apiCors = cors({ origin: corsOrigins });
@@ -31,10 +37,11 @@ export function createApp(options: AppOptions = {}) {
     res.json(protectedResourceMetadata(baseUrlOf(req)));
   });
 
+  app.use("/api/auth", authLimiter);
   app.use("/api", authRouter);
   app.use("/api", apiRouter);
   app.use("/api", createChatRouter(options.chatModel));
-  app.use("/mcp", mcpRouter);
+  app.use("/mcp", mcpLimiter, mcpRouter);
 
   app.use("/api", (_req, res) => {
     res.status(404).json({ error: "Not found" });

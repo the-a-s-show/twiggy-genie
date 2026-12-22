@@ -21,6 +21,7 @@ import { runChat, type ChatEvent, type ChatModel } from "../chat/agent.js";
 import { createGeminiModel, createGeminiTranscriber, LlmUnavailableError, type Transcriber } from "../chat/gemini.js";
 import { env } from "../lib/env.js";
 import { startSse } from "../lib/sse.js";
+import { chatLimiter } from "../middleware/limits.js";
 import { authedUser, requireAuth } from "../middleware/requireAuth.js";
 import { parseOr400 } from "../middleware/validate.js";
 
@@ -90,6 +91,7 @@ export function createChatRouter(getModel: ModelProvider = defaultModelProvider,
   router.post(
     "/transcribe",
     requireAuth,
+    chatLimiter,
     express.raw({ type: "audio/*", limit: MAX_AUDIO_BYTES }),
     async (req, res) => {
       const mimeType = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
@@ -120,7 +122,7 @@ export function createChatRouter(getModel: ModelProvider = defaultModelProvider,
     },
   );
 
-  router.post("/chat", requireAuth, async (req, res) => {
+  router.post("/chat", requireAuth, chatLimiter, async (req, res) => {
     const body = parseOr400(ChatBody, req.body, res);
     if (!body) return;
 

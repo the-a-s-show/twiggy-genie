@@ -1,6 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
-import { Router } from "express";
+import { Router, type Response } from "express";
+import { CommerceError } from "../core/commerce.js";
+import { otpStatus, requestOtp, verifyOtp } from "../core/otp.js";
 import { z } from "zod";
 import { resolveCityCoords } from "../lib/cities.js";
 import { AllergensSchema, BudgetSchema, CitySchema, DietSchema } from "../lib/domain.js";
@@ -8,6 +10,7 @@ import { stringifyStringArray } from "../lib/json.js";
 import { signToken } from "../lib/jwt.js";
 import { prisma } from "../lib/prisma.js";
 import { toPublicUser } from "../lib/user.js";
+import { otpLimiter } from "../middleware/limits.js";
 import { authedUser, requireAuth } from "../middleware/requireAuth.js";
 import { parseOr400 } from "../middleware/validate.js";
 
@@ -153,4 +156,45 @@ authRouter.post("/eval/token", async (req, res) => {
 
   // 200 (not 201) so evaluators that only accept 200 OK are satisfied.
   res.json({ token: signToken(user), user: toPublicUser(user) });
+});
+
+// ---------------------------------------------------------------------------
+// Optional OTP verification (src/core/otp.ts). Nothing else requires it:
+// signup, login, /api/eval/token and /mcp work exactly as before.
+// ---------------------------------------------------------------------------
+
+function sendCommerceError(res: Response, err: unknown): boolean {
+  if (!(err instanceof CommerceError)) return false;
+  if (err.code === "OTP_COOLDOWN" && typeof err.details?.retryAfterSec === "number") res.setHeader("Retry-After", String(err.details.retryAfterSec));
+  res.status(err.status).json({ error: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) });
+  return true;
+}
+
+authRouter.get("/auth/otp/status", requireAuth, async (req, res, next) => {
+  try {
+    res.json(await otpStatus(authedUser(req).id));
+  } catch (err) {
+    next(err);
+  }
+});
+
+authRouter.post("/auth/otp/request", requireAuth, otpLimiter, async (req, res, next) => {
+  try {
+    const user = authedUser(req);
+    res.status(201).json(await requestOtp({ id: user.id, email: user.email }));
+  } catch (err) {
+    if (!sendCommerceError(res, err)) next(err);
+  }
+});
+
+const OtpVerifySchema = z.object({ code: z.string().trim().max(12) });
+
+authRouter.post("/auth/otp/verify", requireAuth, async (req, res, next) => {
+  const body = parseOr400(OtpVerifySchema, req.body, res);
+  if (!body) return;
+  try {
+    res.json(await verifyOtp(authedUser(req).id, body.code));
+  } catch (err) {
+    if (!sendCommerceError(res, err)) next(err);
+  }
 });

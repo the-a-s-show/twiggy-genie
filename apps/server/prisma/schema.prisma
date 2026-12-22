@@ -38,6 +38,7 @@ model User {
   confirmations OrderConfirmation[]
   orders        Order[]
   groupOrders   GroupOrder[]
+  otpChallenges OtpChallenge[]
 }
 
 model Restaurant {
@@ -172,4 +173,25 @@ model GroupOrderItem {
   dish       Dish       @relation(fields: [dishId], references: [id], onDelete: Cascade)
 
   @@index([groupOrderId])
+}
+
+/// Optional one-time-code verification (POST /api/auth/otp/request|verify).
+/// Only an HMAC of the code is stored. Never required for signup, login,
+/// /api/eval/token or /mcp. A consumed challenge marks the user as verified.
+model OtpChallenge {
+  id         String    @id @default(cuid())
+  userId     String
+  /// HMAC-SHA256(server key, "<id>:<code>"), hex
+  codeHash   String
+  attempts   Int       @default(0)
+  expiresAt  DateTime
+  /// Set when the code is used, or when a newer code replaces this one
+  consumedAt DateTime?
+  /// Set only when the right code was entered
+  verifiedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }

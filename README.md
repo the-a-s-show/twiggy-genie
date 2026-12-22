@@ -24,6 +24,35 @@ a live cart, and a live order tracker; on small screens the panels become tabs.
 
 Other scripts: `npm run build`, `npm start`, `npm run typecheck`, `npm test`, `npm run db:migrate`.
 
+### Docker
+
+```bash
+JWT_SECRET=$(openssl rand -hex 32) docker compose up --build
+```
+
+- Web app: <http://localhost:5173>. nginx serves the build and proxies `/api`,
+  `/mcp` and `/.well-known` to the server, with SSE buffering off.
+- API and MCP: <http://localhost:3001> and <http://localhost:3001/mcp>.
+  `POST /api/eval/token` and Bearer auth on `/mcp` work the same as without
+  Docker, on either port.
+- Data: the SQLite database is in the `twiggy-db` volume, so users, carts and
+  orders survive `docker compose down` and rebuilds. `docker compose down -v`
+  deletes them.
+- Startup: the server applies the schema with `prisma db push`, then upserts
+  the catalog from `./data` (mounted read-only). Set `SEED_ON_START=false` to
+  skip the seed.
+
+Put settings in your shell or in a root `.env` file next to
+`docker-compose.yml`. `JWT_SECRET` is required. Compose passes these through:
+
+- `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODELS`
+- `CORS_ORIGIN`
+- The `RATE_LIMIT_*` settings and `AUDIT_LOG` (see [Security](#security))
+
+The containers run with `NODE_ENV=production`. Run
+`NODE_ENV=development docker compose up` for the local OTP demo, so the code
+is shown on screen.
+
 ## Features
 
 Beyond chat ordering, the cart and live tracking:
@@ -325,6 +354,9 @@ All bodies are JSON. Protected routes need `Authorization: Bearer <token>`.
 | GET | `/api/auth/me` | bearer | |
 | PUT | `/api/auth/profile` | bearer | any of `address, city, diet, allergens, defaultBudget` |
 | POST | `/api/eval/token` | public | `diet, allergens, city, budget` |
+| GET | `/api/auth/otp/status` | bearer | |
+| POST | `/api/auth/otp/request` | bearer | |
+| POST | `/api/auth/otp/verify` | bearer | `code` (6 digits) |
 
 `diet` is one of `veg | jain | eggetarian | nonveg` (case-insensitive).
 Allergens are trimmed, lower-cased and de-duplicated. Signup, login and
@@ -341,3 +373,98 @@ curl -X POST localhost:3001/api/eval/token -H 'content-type: application/json' \
 Each call creates a fresh user with a random email and an unusable password.
 City coordinates come from a built-in table of Indian cities, then from the
 centroid of seeded restaurants in that city, otherwise `null`.
+
+## Security
+
+Evaluator access is unchanged by the measures below:
+
+- `POST /api/eval/token`, signup, login and Bearer auth on `POST /mcp` work as
+  before.
+- OTP is never required.
+- The eval token endpoint is not rate limited.
+- The 8 MCP tools and their schemas are unchanged.
+
+### OTP verification (optional)
+
+The profile editor and the cart show a **Verify with OTP** badge, which
+becomes **Verified** after a successful check. The code:
+
+- Is 6 digits, valid for 5 minutes, and single use.
+- Is stored only as an HMAC keyed from `JWT_SECRET`.
+- Is compared in constant time.
+- Locks after 5 wrong tries.
+
+Each new code cancels the previous one. A new code can be requested every
+30 s. Errors are `OTP_INVALID` (with `attemptsLeft`), `OTP_LOCKED`,
+`OTP_EXPIRED`, `OTP_NOT_FOUND` and `OTP_COOLDOWN`.
+
+There is no SMS or email provider. When `NODE_ENV` is not `production`,
+`/otp/request` returns `devOtpHint` with the code, so the local demo works.
+In production the code is never returned, and the request answers `503
+OTP_DELIVERY_NOT_CONFIGURED`. Verification status comes from the
+`OtpChallenge` table, so the user object in tokens and responses is unchanged.
+
+### Rate limits
+
+Limits are fixed-window and in memory, per server process. A limited request
+gets `429` with `{"error":"RATE_LIMITED"}`. Responses carry `RateLimit-Limit`,
+`-Remaining` and `-Reset` headers, and `Retry-After` on a 429. On `/mcp` the
+429 body is a JSON-RPC error.
+
+| Variable | Default | Applies to |
+| --- | --- | --- |
+| `RATE_LIMIT_AUTH` | `50/15m` | Write requests to `/api/auth/*`, per IP (signup, login, profile, OTP) |
+| `RATE_LIMIT_OTP` | `5/15m` | `POST /api/auth/otp/request`, per user |
+| `RATE_LIMIT_CHAT` | `30/1m` | `POST /api/chat` and `/api/transcribe`, per user |
+| `RATE_LIMIT_MCP` | `600/1m` | `/mcp`, per Bearer token, high enough for eval runs |
+| `RATE_LIMIT_ENABLED` | `true` | `false` turns all limits off |
+
+Rules have the form `<count>/<n>s|m|h`. Behind a reverse proxy, set
+`TRUST_PROXY=1`, as `docker-compose.yml` does. Limits are then per client IP
+rather than per proxy, and the OAuth metadata URLs use the public host.
+
+### Audit log
+
+These events go to stdout as one JSON line each,
+`{"type":"security_audit","event":...}`:
+
+- Guardrail blocks: `DIET_CONFLICT`, `ALLERGEN_CONFLICT`, `RESTAURANT_CLOSED`,
+  `CLARIFY_FIRST`, `HIGH_VALUE_CONFIRMATION_REQUIRED`,
+  `USER_CONFIRMATION_REQUIRED`, `CART_CHANGED`, `CART_SNAPSHOT_INVALID`.
+- Every `place_order` attempt (placed or refused), from chat or MCP.
+- Rate-limit hits.
+- OTP requests, successes, failures and lockouts.
+
+Redaction:
+
+- Passwords, tokens, the `Authorization` header, cookies, API keys and OTP
+  codes are replaced with `[redacted]`.
+- JWT, Bearer, Google and `sk-` values inside free text are masked.
+- Confirmation ids are shortened to their first and last 4 characters.
+
+`AUDIT_LOG=off` turns the log off. Eval runs turn it off unless `AUDIT_LOG=on`.
+
+### Cart-snapshot integrity
+
+`preview_order` seals the snapshot it stores with an HMAC keyed from
+`JWT_SECRET`. The seal covers the user, restaurant, each dish's price and
+quantity, the fees, the total, the high-value flag and the expiry.
+
+`place_order` checks the seal and the snapshot's own arithmetic before
+anything else. If the stored preview was changed, it refuses with `409
+CART_SNAPSHOT_INVALID`, so a lower total cannot be used to skip the ₹2,000
+confirmation. It then re-checks the live cart (`CART_CHANGED`) as before.
+
+### Security headers
+
+The API sends these headers on every response, including `/mcp`:
+
+- `X-Content-Type-Options: nosniff`
+- `Referrer-Policy: no-referrer`
+- `X-Frame-Options: DENY`
+- `Cross-Origin-Resource-Policy: same-site`
+
+In Docker, nginx adds `X-Content-Type-Options`, `X-Frame-Options`,
+`Referrer-Policy: strict-origin-when-cross-origin` and
+`Permissions-Policy: microphone=(self)` to the web app, for voice input. CORS
+is still open on `/mcp` and `/.well-known` for MCP clients.
