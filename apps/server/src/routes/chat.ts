@@ -10,7 +10,7 @@
  *   cart_updated  { cart }                      after add_to_cart / place_order succeeds
  *   order_placed  { orderId, order }            after place_order succeeds
  *   error         { error, message }            the model call failed
- *   done          { steps, stopReason }         always last
+ *   done          { steps, stopReason, model?, usage? }  always last; usage = { inputTokens, outputTokens, latencyMs } for the turn
  *
  * Without GEMINI_API_KEY the route answers 503 { error: "LLM_NOT_CONFIGURED" }
  * before any streaming starts.
@@ -146,13 +146,14 @@ export function createChatRouter(getModel: ModelProvider = defaultModelProvider,
         model,
         emit,
         signal: abort.signal,
+        modelName: model === geminiModel ? env.GEMINI_MODEL : undefined,
       });
     } catch (err) {
       if (abort.signal.aborted) return; // client went away
       console.error("[chat] failed:", err);
       const { error, message } = describeChatError(err);
       emit("error", { error, message });
-      emit("done", { steps: 0, stopReason: "error" });
+      emit("done", { steps: 0, stopReason: "error", ...(model === geminiModel ? { model: env.GEMINI_MODEL } : {}) });
     } finally {
       sse.close();
     }

@@ -1,18 +1,35 @@
 import { Bike, Loader2, MessageCircle, ShieldCheck, ShoppingBag, Sparkles, Timer } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "./auth";
 import { AuthModal } from "./components/AuthModal";
 import { CartPanel } from "./components/CartPanel";
 import { ChatPanel } from "./components/ChatPanel";
 import { GroupOrderPage } from "./components/GroupOrderPage";
-import { OrderTracker } from "./components/OrderTracker";
+import { OrderTracker, applyStatusEvent } from "./components/OrderTracker";
 import { ProfileBar } from "./components/ProfileBar";
 import { ProfileEditor } from "./components/ProfileEditor";
+import { SecurityLab } from "./components/SecurityLab";
 import { cx } from "./components/ui";
 import { api } from "./lib/api";
-import { isTerminal, type Cart, type Order } from "./lib/types";
+import { isTerminal, type Cart, type Order, type OrderMilestone, type OrderStatus, type OrderStatusEvent } from "./lib/types";
+import { useOrderStream } from "./lib/useOrderStream";
 
 type Tab = "chat" | "cart" | "orders";
+
+/** Status changes that get a card in the chat (PLACED is already the chat's own reply). */
+const MILESTONE_STATUSES = new Set<OrderStatus>(["ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"]);
+
+/** The restaurant ordered from most often recently (ties: the most recent), for "Reorder usual". */
+function usualRestaurant(orders: Order[]): string | null {
+  const counts = new Map<string, number>();
+  for (const o of orders) if (o.status !== "CANCELLED") counts.set(o.restaurant.name, (counts.get(o.restaurant.name) ?? 0) + 1);
+  let best: string | null = null;
+  for (const o of orders) {
+    const n = counts.get(o.restaurant.name);
+    if (n && (best === null || n > counts.get(best)!)) best = o.restaurant.name;
+  }
+  return best;
+}
 
 function Landing() {
   return (
@@ -61,6 +78,12 @@ function Workspace() {
   const [ordersLoading, setOrdersLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [unseen, setUnseen] = useState<{ cart: boolean; orders: boolean }>({ cart: false, orders: false });
+  const [trackerFlash, setTrackerFlash] = useState(0);
+  const [milestones, setMilestones] = useState<OrderMilestone[]>([]);
+  const seenMilestones = useRef(new Set<string>());
+  const [securityOpen, setSecurityOpen] = useState(false);
+  /** A prompt to send from outside the chat (Security Lab buttons). */
+  const [chatPrompt, setChatPrompt] = useState<{ id: number; text: string } | null>(null);
 
   const loadCart = useCallback(async () => {
     setCartLoading(true);
@@ -120,10 +143,42 @@ function Workspace() {
     setOrders((all) => all.map((o) => (o.id === id ? update(o) : o)));
   }, []);
 
-  const onCancel = useCallback(async (id: string) => {
-    const { order } = await api.cancelOrder(id);
-    setOrders((all) => all.map((o) => (o.id === id ? order : o)));
+  /** One card per order and status, however many times the event arrives. */
+  const addMilestone = useCallback((m: Omit<OrderMilestone, "key" | "at">) => {
+    const key = `${m.orderId}:${m.status}`;
+    if (seenMilestones.current.has(key)) return;
+    seenMilestones.current.add(key);
+    setMilestones((all) => [...all, { ...m, key, at: Date.now() }]);
   }, []);
+
+  // A single SSE subscription: the selected order if it is in progress,
+  // otherwise the newest one in progress. Both the tracker and the chat use it.
+  const selectedOrder = orders.find((o) => o.id === selectedId);
+  const trackedId = selectedOrder && !isTerminal(selectedOrder.status) ? selectedOrder.id : (orders.find((o) => !isTerminal(o.status))?.id ?? null);
+  const ordersRef = useRef(orders);
+  ordersRef.current = orders;
+  const live = useOrderStream(trackedId, trackedId !== null, (e: OrderStatusEvent) => {
+    onOrderChange(e.orderId, (o) => applyStatusEvent(o, e));
+    // The snapshot sent on connect has no previous status: only real transitions become cards.
+    if (e.previousStatus && e.previousStatus !== e.status && MILESTONE_STATUSES.has(e.status)) {
+      addMilestone({
+        orderId: e.orderId,
+        restaurantName: e.order?.restaurant.name ?? ordersRef.current.find((o) => o.id === e.orderId)?.restaurant.name ?? "Your order",
+        status: e.status,
+        remainingMinutes: e.remainingMinutes,
+      });
+    }
+  });
+
+  const onCancel = useCallback(
+    async (id: string) => {
+      const { order } = await api.cancelOrder(id);
+      setOrders((all) => all.map((o) => (o.id === id ? order : o)));
+      // The stream may close before its CANCELLED event arrives; the key keeps this to one card.
+      addMilestone({ orderId: id, restaurantName: order.restaurant.name, status: "CANCELLED", remainingMinutes: 0 });
+    },
+    [addMilestone],
+  );
 
   const onClearCart = useCallback(async () => {
     const { cart } = await api.clearCart();
@@ -135,6 +190,19 @@ function Workspace() {
     if (t !== "chat") setUnseen((u) => ({ ...u, [t]: false }));
   };
 
+  const onViewTracker = (orderId: string) => {
+    setSelectedId(orderId);
+    show("orders");
+    setTrackerFlash((n) => n + 1);
+  };
+
+  const tryPrompt = (text: string) => {
+    setSecurityOpen(false);
+    show("chat");
+    setChatPrompt({ id: Date.now(), text });
+  };
+
+  const usual = useMemo(() => usualRestaurant(orders), [orders]);
   const activeOrder = orders.find((o) => !isTerminal(o.status));
   const tabs: { id: Tab; label: string; icon: typeof MessageCircle; badge?: string | boolean }[] = [
     { id: "chat", label: "Chat", icon: MessageCircle },
@@ -144,10 +212,17 @@ function Workspace() {
 
   return (
     <>
-      <ProfileBar onEditProfile={() => setEditingProfile(true)} />
+      <ProfileBar onEditProfile={() => setEditingProfile(true)} onOpenSecurityLab={() => setSecurityOpen(true)} />
       <main className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] gap-4 p-3 sm:p-4 lg:grid-cols-[minmax(0,1fr)_minmax(340px,400px)]">
         <div className={cx("min-h-0", tab === "chat" ? "flex flex-col" : "hidden lg:flex lg:flex-col")}>
-          <ChatPanel onCartUpdated={onCartUpdated} onOrderPlaced={onOrderPlaced} />
+          <ChatPanel
+            onCartUpdated={onCartUpdated}
+            onOrderPlaced={onOrderPlaced}
+            milestones={milestones}
+            onViewTracker={onViewTracker}
+            usualRestaurant={usual}
+            prompt={chatPrompt}
+          />
         </div>
         <div className={cx("min-h-0 flex-col gap-4", tab === "chat" ? "hidden lg:flex" : "flex")}>
           <div className={cx("min-h-0 flex-col lg:flex lg:flex-[1_1_0]", tab === "cart" ? "flex flex-1" : "hidden")}>
@@ -159,7 +234,9 @@ function Workspace() {
               selectedId={selectedId}
               loading={ordersLoading}
               onSelect={setSelectedId}
-              onOrderChange={onOrderChange}
+              liveOrderId={trackedId}
+              live={live}
+              flash={trackerFlash}
               onCancel={onCancel}
             />
           </div>
@@ -189,6 +266,7 @@ function Workspace() {
       </nav>
 
       {editingProfile && <ProfileEditor onClose={() => setEditingProfile(false)} />}
+      {securityOpen && <SecurityLab onClose={() => setSecurityOpen(false)} onTryPrompt={tryPrompt} />}
     </>
   );
 }

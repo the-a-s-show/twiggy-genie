@@ -11,6 +11,10 @@
  *   MCP Inspector / mcp-remote handle.
  * - Results: each tool declares an outputSchema (outputs.ts); successes return
  *   it as structuredContent, plus the same JSON as text for older clients.
+ * - Also read-only resources (twiggy://profile, twiggy://cart, twiggy://cities)
+ *   and two prompts (jain_safe_dinner, party_order_preview); see extras.ts.
+ * - Discovery: a 401 carries WWW-Authenticate with resource_metadata pointing
+ *   at /.well-known/oauth-protected-resource (RFC 9728).
  * - Errors: guardrail refusals and bad arguments come back as
  *   { isError: true, content: [{ type: "text", text: '{"error":CODE,"message":...}' }] }.
  */
@@ -21,7 +25,9 @@ import cors from "cors";
 import { Router, type NextFunction, type Request, type Response } from "express";
 import type { CommerceUser } from "../core/commerce.js";
 import { HIGH_VALUE_THRESHOLD } from "../core/guardrails.js";
+import { baseUrlOf, wwwAuthenticate } from "../lib/resourceMetadata.js";
 import { authedUser, requireAuth } from "../middleware/requireAuth.js";
+import { registerPrompts, registerResources } from "./extras.js";
 import { GENIE_TOOLS, UNTRUSTED_NOTE, runTool, type ToolErrorPayload } from "./tools.js";
 
 export const MCP_SERVER_INFO = { name: "twiggy-genie", version: "0.1.0" } as const;
@@ -78,6 +84,8 @@ export function createMcpServer(user: CommerceUser): McpServer {
       },
     );
   }
+  registerResources(server, user);
+  registerPrompts(server);
   return server;
 }
 
@@ -85,9 +93,12 @@ function jsonRpcError(res: Response, status: number, message: string) {
   res.status(status).json({ jsonrpc: "2.0", error: { code: -32000, message }, id: null });
 }
 
-/** requireAuth, plus the WWW-Authenticate header MCP clients look for on 401. */
+/**
+ * requireAuth, plus the WWW-Authenticate header MCP clients look for on 401,
+ * with the RFC 9728 resource_metadata URL.
+ */
 function requireBearer(req: Request, res: Response, next: NextFunction) {
-  res.setHeader("WWW-Authenticate", 'Bearer realm="twiggy-genie"');
+  res.setHeader("WWW-Authenticate", wwwAuthenticate(baseUrlOf(req)));
   void requireAuth(req, res, () => {
     res.removeHeader("WWW-Authenticate");
     next();

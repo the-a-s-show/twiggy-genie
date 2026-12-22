@@ -1,4 +1,4 @@
-import type { Cart, Diet, GroupMergeResult, GroupSummary, GroupView, Order, OrderContext, User } from "./types";
+import type { Cart, Diet, GroupMergeResult, GroupSummary, GroupView, Order, OrderContext, SecurityInjection, User } from "./types";
 
 const TOKEN_KEY = "twiggy.token";
 
@@ -76,6 +76,7 @@ export const api = {
   listOrders: (limit = 10) => request<{ orders: Order[] }>("GET", `/api/orders?limit=${limit}`),
   cancelOrder: (id: string) => request<{ order: Order }>("POST", `/api/orders/${encodeURIComponent(id)}/cancel`),
   suggestions: () => request<OrderContext>("GET", "/api/suggestions"),
+  securityInjections: () => request<{ total: number; injections: SecurityInjection[] }>("GET", "/api/security/injections"),
 
   /** Voice fallback: the server transcribes a recorded clip. */
   transcribe: async (audio: Blob, signal?: AbortSignal): Promise<{ text: string }> => {

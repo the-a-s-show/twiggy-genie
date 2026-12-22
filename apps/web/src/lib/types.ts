@@ -155,3 +155,31 @@ export interface GroupMergeResult {
   skipped: (GroupMergeLine & { code: string; message: string })[];
   cart: Cart;
 }
+
+/** A status change of a placed order, shown as a card in the chat thread. */
+export interface OrderMilestone {
+  /** `${orderId}:${status}`: one card per order and status. */
+  key: string;
+  orderId: string;
+  restaurantName: string;
+  status: OrderStatus;
+  remainingMinutes: number;
+  /** When the change happened (ms since epoch). */
+  at: number;
+}
+
+/** GET /api/security/injections */
+export interface SecurityInjection {
+  id: string;
+  name: string;
+  city: string;
+  rawDescription: string;
+  sanitizedDescription: string;
+  injectionDetected: boolean;
+}
+
+/** Extra fields on the chat's final `done` event. */
+export interface TurnTelemetry {
+  model?: string;
+  usage?: { inputTokens: number; outputTokens: number; latencyMs: number };
+}

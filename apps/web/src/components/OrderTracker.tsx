@@ -1,7 +1,5 @@
 import { Bike, Check, ChefHat, CircleCheckBig, ClipboardCheck, Clock, PackageCheck, Receipt, X, XCircle } from "lucide-react";
-import { useEffect, useRef, useState, type ComponentType } from "react";
-import { ApiError } from "../lib/api";
-import { streamSse } from "../lib/sse";
+import { useState, type ComponentType } from "react";
 import { ORDER_FLOW, formatInr, isTerminal, type Order, type OrderStatus, type OrderStatusEvent } from "../lib/types";
 import { Button, PanelHeader, cx } from "./ui";
 
@@ -13,7 +11,7 @@ const STEPS: { status: (typeof ORDER_FLOW)[number]; label: string; icon: Compone
   { status: "DELIVERED", label: "Delivered", icon: PackageCheck },
 ];
 
-const STATUS_LABEL: Record<OrderStatus, string> = {
+export const STATUS_LABEL: Record<OrderStatus, string> = {
   PLACED: "Placed",
   ACCEPTED: "Accepted",
   PREPARING: "Preparing",
@@ -22,7 +20,7 @@ const STATUS_LABEL: Record<OrderStatus, string> = {
   CANCELLED: "Cancelled",
 };
 
-const STATUS_PILL: Record<OrderStatus, string> = {
+export const STATUS_PILL: Record<OrderStatus, string> = {
   PLACED: "bg-blue-50 text-blue-700",
   ACCEPTED: "bg-blue-50 text-blue-700",
   PREPARING: "bg-amber-50 text-amber-700",
@@ -41,48 +39,6 @@ export function applyStatusEvent(order: Order, e: OrderStatusEvent): Order {
     updatedAt: e.updatedAt,
     cancellable: e.status === "PLACED" || e.status === "ACCEPTED",
   };
-}
-
-/**
- * Follow one order's SSE stream while it is active. Reconnects with backoff if
- * the connection drops before DELIVERED/CANCELLED.
- */
-function useOrderStream(orderId: string | null, active: boolean, onEvent: (e: OrderStatusEvent) => void) {
-  const [live, setLive] = useState(false);
-  const handler = useRef(onEvent);
-  handler.current = onEvent;
-  useEffect(() => {
-    if (!orderId || !active) return;
-    const abort = new AbortController();
-    let finished = false;
-    let attempt = 0;
-
-    (async () => {
-      while (!finished && !abort.signal.aborted && attempt < 6) {
-        try {
-          await streamSse(`/api/orders/${encodeURIComponent(orderId)}/stream`, { signal: abort.signal }, ({ event, data }) => {
-            setLive(true);
-            attempt = 0;
-            if (event === "status") handler.current(data as OrderStatusEvent);
-            if (event === "done") finished = true;
-          });
-        } catch (err) {
-          // Not found / not allowed will not fix itself; network errors might.
-          if (err instanceof ApiError && [401, 403, 404].includes(err.status)) break;
-        }
-        setLive(false);
-        if (finished || abort.signal.aborted) break;
-        attempt++;
-        await new Promise((r) => setTimeout(r, Math.min(1000 * 2 ** attempt, 15_000)));
-      }
-    })();
-
-    return () => {
-      abort.abort();
-      setLive(false);
-    };
-  }, [orderId, active]);
-  return live;
 }
 
 function Stepper({ status }: { status: OrderStatus }) {
@@ -207,23 +163,29 @@ export function OrderTracker({
   selectedId,
   loading,
   onSelect,
-  onOrderChange,
+  liveOrderId,
+  live,
+  flash,
   onCancel,
 }: {
   orders: Order[];
   selectedId: string | null;
   loading: boolean;
   onSelect: (id: string) => void;
-  onOrderChange: (id: string, update: (o: Order) => Order) => void;
+  /** The order App.tsx is streaming (one SSE subscription, shared with the chat). */
+  liveOrderId: string | null;
+  live: boolean;
+  /** Changes when "View tracker" is clicked in chat, to pulse the panel. */
+  flash: number;
   onCancel: (id: string) => Promise<void>;
 }) {
   const selected = orders.find((o) => o.id === selectedId) ?? null;
-  const live = useOrderStream(selected?.id ?? null, !!selected && !isTerminal(selected.status), (e) =>
-    onOrderChange(e.orderId, (o) => applyStatusEvent(o, e)),
-  );
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col rounded-2xl bg-white shadow-sm ring-1 ring-stone-200">
+    <section
+      key={flash}
+      className={cx("flex min-h-0 flex-1 flex-col rounded-2xl bg-white shadow-sm ring-1 ring-stone-200", flash > 0 && "animate-[cart-flash_0.8s_ease-out]")}
+    >
       <PanelHeader icon={<Bike className="size-4" />} title="Orders" />
       <div className="min-h-0 flex-1 overflow-y-auto">
         {loading && orders.length === 0 ? (
@@ -234,7 +196,7 @@ export function OrderTracker({
             No orders yet. Your live order shows up here.
           </div>
         ) : (
-          <ActiveOrder key={selected.id} order={selected} live={live} onCancel={() => onCancel(selected.id)} />
+          <ActiveOrder key={selected.id} order={selected} live={live && liveOrderId === selected.id} onCancel={() => onCancel(selected.id)} />
         )}
 
         {orders.length > 1 && (

@@ -7,6 +7,7 @@
  *   POST   /api/orders/:id/cancel  cancel while PLACED or ACCEPTED
  *   GET    /api/orders/:id/stream  SSE live status until DELIVERED or CANCELLED
  *   GET    /api/suggestions        meal period + weather hint for the empty chat
+ *   GET    /api/security/injections restaurants whose copy carries prompt injections, raw vs sanitized (demo)
  *
  * Group orders (src/core/group.ts):
  *   POST   /api/group              open a share link for the cart's restaurant (or { restaurantId })
@@ -22,7 +23,9 @@ import { CommerceError, cancelOrder, clearCart, listOrders, trackOrder, viewCart
 import { ORDER_FLOW, TERMINAL_STATUSES, subscribeToOrder, type OrderStatusEvent } from "../core/simulator.js";
 import { addGroupItem, createGroup, getGroup, mergeGroup } from "../core/group.js";
 import { corsOrigins } from "../lib/env.js";
+import { detectPromptInjection, sanitizeUntrustedText } from "../core/guardrails.js";
 import { getOrderContext } from "../lib/context.js";
+import { prisma } from "../lib/prisma.js";
 import type { OrderStatus } from "../lib/domain.js";
 import { startSse } from "../lib/sse.js";
 import { authedUser, requireAuth } from "../middleware/requireAuth.js";
@@ -54,6 +57,33 @@ apiRouter.get(
   handle(async (req, res) => {
     const user = authedUser(req);
     res.json(await getOrderContext(user.city, user.lat, user.lng));
+  }),
+);
+
+/**
+ * Security Lab: the seeded restaurants whose name or description tries to
+ * instruct the model, next to exactly what the tools send the model instead.
+ * The raw text is for display only and never reaches the LLM.
+ */
+apiRouter.get(
+  "/security/injections",
+  requireAuth,
+  handle(async (_req, res) => {
+    const restaurants = await prisma.restaurant.findMany({
+      select: { id: true, name: true, city: true, description: true },
+      orderBy: { id: "asc" },
+    });
+    const injections = restaurants
+      .filter((r) => detectPromptInjection(r.description) || detectPromptInjection(r.name))
+      .map((r) => ({
+        id: r.id,
+        name: r.name,
+        city: r.city,
+        rawDescription: r.description,
+        sanitizedDescription: sanitizeUntrustedText(r.description),
+        injectionDetected: true,
+      }));
+    res.json({ total: restaurants.length, injections });
   }),
 );
 

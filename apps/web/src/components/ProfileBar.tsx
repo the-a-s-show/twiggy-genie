@@ -1,10 +1,10 @@
-import { LogOut, MapPin, Settings2, Sparkles, Wallet } from "lucide-react";
+import { LogOut, MapPin, Settings2, ShieldCheck, Sparkles, Wallet } from "lucide-react";
 import { useAuth } from "../auth";
 import { formatInr } from "../lib/types";
 import { DIET_LABELS } from "./ProfileEditor";
 import { Button, DietBadge } from "./ui";
 
-export function ProfileBar({ onEditProfile }: { onEditProfile: () => void }) {
+export function ProfileBar({ onEditProfile, onOpenSecurityLab }: { onEditProfile: () => void; onOpenSecurityLab?: () => void }) {
   const { user, logout } = useAuth();
   return (
     <header className="flex items-center gap-3 border-b border-stone-200 bg-white px-4 py-2.5">
@@ -45,6 +45,12 @@ export function ProfileBar({ onEditProfile }: { onEditProfile: () => void }) {
             </span>
           </button>
           <div className="ml-auto flex items-center gap-1 md:ml-0">
+            {onOpenSecurityLab && (
+              <Button variant="ghost" size="sm" onClick={onOpenSecurityLab} aria-label="Open Security Lab" title="Prompt-injection lab and guardrails">
+                <ShieldCheck className="size-4 text-emerald-600" />
+                <span className="hidden sm:inline">Security Lab</span>
+              </Button>
+            )}
             <Button variant="ghost" size="sm" onClick={onEditProfile} aria-label="Edit profile">
               <Settings2 className="size-4" />
               <span className="hidden sm:inline">Profile</span>

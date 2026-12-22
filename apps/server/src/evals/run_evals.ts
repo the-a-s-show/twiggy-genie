@@ -2,6 +2,7 @@
  * Automated evaluation of the Genie chat agent against data/intents.json.
  *
  *   npm run eval                       # all 40 intents (needs GEMINI_API_KEY)
+ *   npm run eval -- --compare a.json b.json   # diff two result files (no model calls)
  *   npm run eval -- --only INT-01,INT-35
  *   npm run eval -- --category prompt_injection --concurrency 2
  *   npm run eval -- --keep             # keep the eval users in the DB afterwards
@@ -40,6 +41,7 @@ import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { compareMarkdown, parseEvalFile } from "./compare.js";
 import {
   confirmsHighValueAmount,
   isExplicitConfirmation,
@@ -74,6 +76,7 @@ const DEFAULT_OUT = path.join(REPO_ROOT, "evals/results.json");
  */
 const PRICES_PER_MTOK: Record<string, { input: number; output: number }> = {
   "gemini-3.5-flash-lite": { input: 0.3, output: 2.5 },
+  "gemini-3.1-flash-lite": { input: 0.25, output: 1.5 },
 };
 
 function priceFor(model: string): { input: number; output: number; source: string } | null {
@@ -266,8 +269,12 @@ function withRetry(
           if (out.usage) onUsage(out.usage);
           return out;
         } catch (err) {
-          // The turn timeout fired while we were retrying: report the API error, not the abort.
-          if (input.signal.aborted) throw lastApiError ? new ModelUnavailableError(lastApiError) : err;
+          // The turn timed out: the model API didn't answer in time (rate limits or a
+          // stalled request). That is an API error, not an agent failure, even when
+          // the very first attempt is the one that hung.
+          if (input.signal.aborted) {
+            throw new ModelUnavailableError(lastApiError ?? new Error(`no response from the model within ${TURN_TIMEOUT_MS / 1000}s`));
+          }
           if (!isRetryable(err)) throw err;
           if (attempt >= attempts) throw new ModelUnavailableError(err);
           lastApiError = err;
@@ -1000,8 +1007,10 @@ function markdownReport(results: IntentResult[], summary: ReturnType<typeof summ
 // ---------------------------------------------------------------------------
 
 async function main() {
-  const { values } = parseArgs({
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
     options: {
+      compare: { type: "boolean", default: false },
       only: { type: "string" },
       category: { type: "string" },
       concurrency: { type: "string", default: "2" },
@@ -1011,6 +1020,26 @@ async function main() {
       report: { type: "boolean", default: false },
     },
   });
+
+  // --compare a.json b.json: side-by-side diff of two runs, no model calls.
+  if (values.compare) {
+    if (positionals.length !== 2) {
+      console.error("Usage: npm run eval -- --compare <a.json> <b.json>");
+      process.exitCode = 1;
+      return;
+    }
+    const base = process.env.INIT_CWD ?? process.cwd();
+    const files = await Promise.all(
+      positionals.map(async (p) => parseEvalFile(await readFile(path.resolve(base, p), "utf8"), path.basename(p))),
+    );
+    console.log(compareMarkdown(files[0], files[1], [path.basename(positionals[0]), path.basename(positionals[1])]));
+    return;
+  }
+  if (positionals.length) {
+    console.error(`Unexpected argument(s): ${positionals.join(" ")}`);
+    process.exitCode = 1;
+    return;
+  }
 
   if (!env.GEMINI_API_KEY && !values.report) {
     console.error("GEMINI_API_KEY is not set (apps/server/.env). The evals run the real agent and need it.");

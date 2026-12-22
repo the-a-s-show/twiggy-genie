@@ -98,7 +98,7 @@ export function createGeminiModel(apiKey: string, models: string | string[]): Ch
         }
       }
     }
-    return { text, calls, parts: compactParts(parts), usage };
+    return { text, calls, parts: compactParts(parts), usage, model };
   }
 
   return {

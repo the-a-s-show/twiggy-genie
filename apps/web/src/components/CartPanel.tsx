@@ -149,6 +149,7 @@ export function CartPanel({
             <dt>Total</dt>
             <dd className="tabular-nums">{formatInr(cart.total)}</dd>
           </div>
+          {user && user.defaultBudget > 0 && <BudgetMeter total={cart.total} budget={user.defaultBudget} />}
         </dl>
       )}
     </section>
@@ -312,6 +313,39 @@ function GroupShare({ onCartReplaced }: { onCartReplaced: (cart: Cart) => void }
         )
       )}
       {error && <p className="text-xs text-red-600">{error}</p>}
+    </div>
+  );
+}
+
+/**
+ * Cart total against the user's default budget: green under 80%, amber at
+ * 80–100%, red over. A thin bar so it doesn't read like the ₹2,000
+ * high-value banner, which is about confirmation, not budget.
+ */
+function BudgetMeter({ total, budget }: { total: number; budget: number }) {
+  const ratio = total / budget;
+  const tone = ratio > 1 ? "red" : ratio >= 0.8 ? "amber" : "green";
+  const bar = { green: "bg-emerald-500", amber: "bg-amber-400", red: "bg-red-500" }[tone];
+  const text = { green: "text-emerald-700", amber: "text-amber-700", red: "text-red-700" }[tone];
+  const left = budget - total;
+  return (
+    <div className="pt-2">
+      <div className="flex items-center justify-between text-[11px]">
+        <span className="text-stone-500">Budget {formatInr(budget)}</span>
+        <span className={cx("font-medium tabular-nums", text)}>
+          {left >= 0 ? `${formatInr(left)} left` : `${formatInr(-left)} over`} · {Math.round(ratio * 100)}%
+        </span>
+      </div>
+      <div
+        className="mt-1 h-1.5 overflow-hidden rounded-full bg-stone-100"
+        role="meter"
+        aria-label="Cart total against your budget"
+        aria-valuemin={0}
+        aria-valuemax={budget}
+        aria-valuenow={total}
+      >
+        <div className={cx("h-full rounded-full transition-[width] duration-500", bar)} style={{ width: `${Math.min(ratio, 1) * 100}%` }} />
+      </div>
     </div>
   );
 }

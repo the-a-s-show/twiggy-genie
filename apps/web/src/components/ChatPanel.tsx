@@ -1,5 +1,5 @@
-import { ArrowUp, CloudSun, Loader2, MessageSquarePlus, Mic, MicOff, Sparkles, Square, Volume2, VolumeX } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { ArrowUp, Bike, CloudSun, Gauge, Loader2, MessageSquarePlus, Mic, MicOff, RotateCcw, Sparkles, Square, Volume2, VolumeX } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ApiError, api } from "../lib/api";
 import {
   canRecord,
@@ -14,8 +14,9 @@ import {
   type SpeechRecognitionLike,
 } from "../lib/speech";
 import { streamSse } from "../lib/sse";
-import type { Cart, Order, OrderContext, ToolError } from "../lib/types";
+import type { Cart, Order, OrderContext, OrderMilestone, ToolError, TurnTelemetry } from "../lib/types";
 import { Markdown } from "./Markdown";
+import { STATUS_LABEL, STATUS_PILL } from "./OrderTracker";
 import { ToolTraceCard, type ToolTrace } from "./ToolTraceCard";
 import { Button, PanelHeader, cx } from "./ui";
 
@@ -27,7 +28,11 @@ interface Message {
   segments: Segment[];
   status: "streaming" | "done" | "error";
   error?: string;
+  /** Creation time (ms), to place order milestone cards in the thread. */
+  at: number;
 }
+
+type ThreadItem = { kind: "message"; at: number; message: Message } | { kind: "milestone"; at: number; milestone: OrderMilestone };
 
 const QUICK_PROMPTS = [
   "Something spicy under ₹300 in 30 mins",
@@ -63,11 +68,25 @@ const textOf = (m: Message) =>
 export function ChatPanel({
   onCartUpdated,
   onOrderPlaced,
+  milestones = [],
+  onViewTracker,
+  usualRestaurant,
+  prompt,
 }: {
   onCartUpdated: (cart: Cart) => void;
   onOrderPlaced: (orderId: string, order?: Order) => void;
+  /** Live order status changes (App.tsx owns the stream), shown inline as cards. */
+  milestones?: OrderMilestone[];
+  onViewTracker: (orderId: string) => void;
+  /** Most frequent recent restaurant, for the "Reorder usual" chip. */
+  usualRestaurant?: string | null;
+  /** A prompt sent from outside the chat (Security Lab); sent once per id. */
+  prompt?: { id: number; text: string } | null;
 }) {
   const [messages, setMessages] = useState<Message[]>([]);
+  /** "New chat" hides cards from before it. */
+  const [clearedAt, setClearedAt] = useState(0);
+  const [telemetry, setTelemetry] = useState<TurnTelemetry | null>(null);
   const [input, setInput] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [suggestion, setSuggestion] = useState<OrderContext | null>(null);
@@ -115,6 +134,22 @@ export function ChatPanel({
     api.suggestions().then(setSuggestion, () => {});
   }, [messages.length]);
 
+  // Messages and order milestone cards, in the order they happened.
+  const thread = useMemo<ThreadItem[]>(
+    () =>
+      [
+        ...messages.map((message): ThreadItem => ({ kind: "message", at: message.at, message })),
+        ...milestones.filter((m) => m.at > clearedAt).map((milestone): ThreadItem => ({ kind: "milestone", at: milestone.at, milestone })),
+      ].sort((a, b) => a.at - b.at),
+    [messages, milestones, clearedAt],
+  );
+
+  // New cards should scroll into view like new messages.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
+  }, [milestones.length]);
+
   /** Apply a change to the assistant message being streamed. */
   const patch = (id: string, fn: (m: Message) => Message) => setMessages((all) => all.map((m) => (m.id === id ? fn(m) : m)));
 
@@ -134,9 +169,10 @@ export function ChatPanel({
       .filter((m) => m.content)
       .slice(-HISTORY_LIMIT);
 
-    const userMsg: Message = { id: newId(), role: "user", segments: [{ kind: "text", text: message }], status: "done" };
+    const now = Date.now();
+    const userMsg: Message = { id: newId(), role: "user", segments: [{ kind: "text", text: message }], status: "done", at: now };
     const botId = newId();
-    setMessages((all) => [...all, userMsg, { id: botId, role: "assistant", segments: [], status: "streaming" }]);
+    setMessages((all) => [...all, userMsg, { id: botId, role: "assistant", segments: [], status: "streaming", at: now + 1 }]);
 
     const abort = new AbortController();
     abortRef.current = abort;
@@ -185,6 +221,7 @@ export function ChatPanel({
             break;
           case "done":
             patch(botId, (m) => (m.status === "streaming" ? { ...m, status: "done" } : m));
+            if (d.model || d.usage) setTelemetry({ model: d.model, usage: d.usage });
             // Only the reply text is spoken; tool traces live in their own segments.
             if (speakerRef.current && !failed && !abort.signal.aborted) speak(reply);
             break;
@@ -210,6 +247,16 @@ export function ChatPanel({
   }
 
   sendRef.current = send;
+
+  // Prompts from outside the chat (Security Lab "Try it"): send once each; if a
+  // reply is still streaming, leave it in the box instead of dropping it.
+  const lastPromptId = useRef<number | null>(null);
+  useEffect(() => {
+    if (!prompt || prompt.id === lastPromptId.current) return;
+    lastPromptId.current = prompt.id;
+    if (streaming) setInput(prompt.text);
+    else void sendRef.current(prompt.text);
+  }, [prompt, streaming]);
 
   function toggleSpeaker() {
     const next = !speakerOn;
@@ -343,76 +390,7 @@ export function ChatPanel({
     }
   };
 
-  return (
-    <section className="flex h-full min-h-0 flex-col rounded-2xl bg-white shadow-sm ring-1 ring-stone-200">
-      <PanelHeader
-        icon={<Sparkles className="size-4" />}
-        title="Genie"
-        action={
-          <div className="flex items-center gap-1">
-            {SPEECH_OUT && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={toggleSpeaker}
-                aria-pressed={speakerOn}
-                aria-label={speakerOn ? "Stop reading replies aloud" : "Read replies aloud"}
-                title={speakerOn ? "Voice replies on" : "Voice replies off"}
-                className={cx(speakerOn && "bg-brand-50 text-brand-700 hover:bg-brand-100")}
-              >
-                {speakerOn ? <Volume2 className="size-3.5" /> : <VolumeX className="size-3.5" />}
-              </Button>
-            )}
-            {messages.length > 0 && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  stopSpeaking();
-                  setMessages([]);
-                }}
-                disabled={streaming}
-              >
-                <MessageSquarePlus className="size-3.5" />
-                New chat
-              </Button>
-            )}
-          </div>
-        }
-      />
-
-      <div
-        ref={scrollRef}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-        }}
-        className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4"
-        aria-live="polite"
-      >
-        {messages.length === 0 && (
-          <div className="mx-auto flex max-w-md flex-col items-center pt-8 text-center sm:pt-16">
-            <div className="mb-3 rounded-2xl bg-brand-50 p-3 text-brand-600">
-              <Sparkles className="size-7" />
-            </div>
-            <h3 className="text-lg font-semibold text-stone-900">What are you craving?</h3>
-            <p className="mt-1 text-sm text-stone-500">Ask in plain words. Genie checks your diet and allergens, and always shows the total before ordering.</p>
-            {suggestion && (
-              <button
-                type="button"
-                onClick={() => void send(suggestion.suggestedPrompt)}
-                disabled={streaming}
-                title={suggestion.weatherSummary ? `Weather: ${suggestion.weatherSummary}` : undefined}
-                className="mt-5 inline-flex items-center gap-2 rounded-full bg-amber-50 px-3.5 py-1.5 text-sm text-amber-900 ring-1 ring-amber-200 transition-colors hover:bg-amber-100 disabled:opacity-50"
-              >
-                <CloudSun className="size-4 shrink-0 text-amber-600" aria-hidden />
-                {suggestion.label}
-              </button>
-            )}
-          </div>
-        )}
-
-        {messages.map((m) =>
+  const renderMessage = (m: Message) =>
           m.role === "user" ? (
             <div key={m.id} className="flex justify-end">
               <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-brand-600 px-3.5 py-2 text-sm text-white">{textOf(m)}</div>
@@ -440,14 +418,104 @@ export function ChatPanel({
                 {m.status === "error" && <p className="mt-1 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{m.error}</p>}
               </div>
             </div>
-          ),
+          );
+
+  return (
+    <section className="flex h-full min-h-0 flex-col rounded-2xl bg-white shadow-sm ring-1 ring-stone-200">
+      <PanelHeader
+        icon={<Sparkles className="size-4" />}
+        title="Genie"
+        action={
+          <div className="flex items-center gap-1">
+            {SPEECH_OUT && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={toggleSpeaker}
+                aria-pressed={speakerOn}
+                aria-label={speakerOn ? "Stop reading replies aloud" : "Read replies aloud"}
+                title={speakerOn ? "Voice replies on" : "Voice replies off"}
+                className={cx(speakerOn && "bg-brand-50 text-brand-700 hover:bg-brand-100")}
+              >
+                {speakerOn ? <Volume2 className="size-3.5" /> : <VolumeX className="size-3.5" />}
+              </Button>
+            )}
+            {telemetry && <TelemetryPill t={telemetry} />}
+            {thread.length > 0 && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  stopSpeaking();
+                  setMessages([]);
+                  setClearedAt(Date.now());
+                }}
+                disabled={streaming}
+              >
+                <MessageSquarePlus className="size-3.5" />
+                New chat
+              </Button>
+            )}
+          </div>
+        }
+      />
+
+      <div
+        ref={scrollRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
+        className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4"
+        aria-live="polite"
+      >
+        {thread.length === 0 && (
+          <div className="mx-auto flex max-w-md flex-col items-center pt-8 text-center sm:pt-16">
+            <div className="mb-3 rounded-2xl bg-brand-50 p-3 text-brand-600">
+              <Sparkles className="size-7" />
+            </div>
+            <h3 className="text-lg font-semibold text-stone-900">What are you craving?</h3>
+            <p className="mt-1 text-sm text-stone-500">Ask in plain words. Genie checks your diet and allergens, and always shows the total before ordering.</p>
+            {suggestion && (
+              <button
+                type="button"
+                onClick={() => void send(suggestion.suggestedPrompt)}
+                disabled={streaming}
+                title={suggestion.weatherSummary ? `Weather: ${suggestion.weatherSummary}` : undefined}
+                className="mt-5 inline-flex items-center gap-2 rounded-full bg-amber-50 px-3.5 py-1.5 text-sm text-amber-900 ring-1 ring-amber-200 transition-colors hover:bg-amber-100 disabled:opacity-50"
+              >
+                <CloudSun className="size-4 shrink-0 text-amber-600" aria-hidden />
+                {suggestion.label}
+              </button>
+            )}
+          </div>
+        )}
+
+        {thread.map((item) =>
+          item.kind === "milestone" ? <MilestoneCard key={item.milestone.key} m={item.milestone} onView={onViewTracker} /> : renderMessage(item.message),
         )}
       </div>
 
       <div className="border-t border-stone-100 p-3">
         {notice && <p className="mb-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 ring-1 ring-amber-200">{notice}</p>}
         <div className="mb-2 flex gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none]">
-          {QUICK_PROMPTS.map((p) => (
+          {usualRestaurant && (
+            <button
+              type="button"
+              onClick={() =>
+                void send(
+                  `Reorder my usual from ${usualRestaurant}: add the same items as my last order there to my cart and show me the order preview. Don't place it until I confirm.`,
+                )
+              }
+              disabled={streaming}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-brand-50 px-3 py-1 text-xs font-medium text-brand-700 ring-1 ring-brand-200 transition-colors hover:bg-brand-100 disabled:opacity-50"
+              title="Genie rebuilds your last order from here and shows the preview; nothing is placed until you confirm"
+            >
+              <RotateCcw className="size-3" />
+              Reorder usual: {usualRestaurant}
+            </button>
+          )}
+          {(usualRestaurant ? QUICK_PROMPTS.filter((p) => p !== "Order my usual") : QUICK_PROMPTS).map((p) => (
             <button
               key={p}
               type="button"
@@ -506,5 +574,59 @@ export function ChatPanel({
         </form>
       </div>
     </section>
+  );
+}
+
+const shortId = (id: string) => `#${id.slice(-6).toUpperCase()}`;
+const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
+/** Inline card for a placed order's status change (from the shared order stream). */
+function MilestoneCard({ m, onView }: { m: OrderMilestone; onView: (orderId: string) => void }) {
+  const terminal = m.status === "DELIVERED" || m.status === "CANCELLED";
+  return (
+    <div className="flex justify-center" role="status">
+      <div className="flex w-full max-w-md items-center gap-3 rounded-xl bg-stone-50 px-3 py-2 text-xs ring-1 ring-stone-200">
+        <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-white text-brand-600 ring-1 ring-stone-200">
+          <Bike className="size-3.5" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            <span className="truncate font-medium text-stone-900">{m.restaurantName}</span>
+            <span className="text-stone-400">{shortId(m.orderId)}</span>
+            <span className={cx("rounded-full px-1.5 py-0.5 text-[10px] font-medium", STATUS_PILL[m.status])}>{STATUS_LABEL[m.status]}</span>
+          </p>
+          <p className="text-[11px] text-stone-500">
+            {terminal ? (m.status === "DELIVERED" ? "Enjoy your meal!" : "This order was cancelled.") : `~${m.remainingMinutes} min to go`} · {clock(m.at)}
+          </p>
+        </div>
+        <Button size="sm" variant="ghost" onClick={() => onView(m.orderId)} className="shrink-0">
+          View tracker
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Model, latency and tokens of the last turn (from the chat's `done` event). */
+function TelemetryPill({ t }: { t: TurnTelemetry }) {
+  const tokens = t.usage ? t.usage.inputTokens + t.usage.outputTokens : 0;
+  const title = [
+    t.model && `Model: ${t.model}`,
+    t.usage && `Last turn: ${(t.usage.latencyMs / 1000).toFixed(1)} s`,
+    t.usage && tokens > 0 && `${t.usage.inputTokens.toLocaleString()} input + ${t.usage.outputTokens.toLocaleString()} output tokens`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return (
+    <span
+      className="hidden items-center gap-1 rounded-full bg-stone-50 px-2 py-0.5 font-mono text-[10px] text-stone-500 ring-1 ring-stone-200 sm:inline-flex"
+      title={title}
+      aria-label={title.replace(/\n/g, ", ")}
+    >
+      <Gauge className="size-3" />
+      {t.model && <span className="max-w-32 truncate">{t.model.replace(/^gemini-/, "")}</span>}
+      {t.usage && <span>· {(t.usage.latencyMs / 1000).toFixed(1)}s</span>}
+      {tokens > 0 && <span>· {tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tok</span>}
+    </span>
   );
 }

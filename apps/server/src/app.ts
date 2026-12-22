@@ -1,6 +1,7 @@
 import cors from "cors";
 import express, { type ErrorRequestHandler } from "express";
 import { corsOrigins } from "./lib/env.js";
+import { MCP_PROTECTED_RESOURCE_PATH, PROTECTED_RESOURCE_PATH, baseUrlOf, protectedResourceMetadata } from "./lib/resourceMetadata.js";
 import { mcpCors, mcpRouter } from "./mcp/server.js";
 import { apiRouter } from "./routes/api.js";
 import { authRouter } from "./routes/auth.js";
@@ -17,11 +18,17 @@ export function createApp(options: AppOptions = {}) {
   // /mcp takes bearer tokens from any origin (MCP Inspector, other clients);
   // the REST API stays limited to CORS_ORIGIN.
   const apiCors = cors({ origin: corsOrigins });
-  app.use((req, res, next) => (req.path === "/mcp" || req.path.startsWith("/mcp/") ? mcpCors : apiCors)(req, res, next));
+  const openCors = (path: string) => path === "/mcp" || path.startsWith("/mcp/") || path.startsWith("/.well-known/");
+  app.use((req, res, next) => (openCors(req.path) ? mcpCors : apiCors)(req, res, next));
   app.use(express.json({ limit: "100kb" }));
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true });
+  });
+
+  // RFC 9728 discovery for MCP clients (public; the 401 from /mcp points here).
+  app.get([PROTECTED_RESOURCE_PATH, MCP_PROTECTED_RESOURCE_PATH], (req, res) => {
+    res.json(protectedResourceMetadata(baseUrlOf(req)));
   });
 
   app.use("/api", authRouter);
