@@ -34,8 +34,34 @@ export class LlmUnavailableError extends Error {
   }
 }
 
+/** A model call sent nothing for longer than the stall timeout. */
+export class GeminiStallError extends Error {
+  constructor(readonly model: string, readonly afterMs: number) {
+    super(`${model} sent nothing for ${Math.round(afterMs / 1000)}s`);
+    this.name = "GeminiStallError";
+  }
+}
+
+/**
+ * Wait for `promise`, but give up when `ms` pass without it settling: abort
+ * `controller` (cancelling the HTTP request) and reject with GeminiStallError.
+ */
+function withinStallTimeout<T>(promise: Promise<T>, ms: number, model: string, controller: AbortController): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stalled = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new GeminiStallError(model, ms);
+      controller.abort(err);
+      reject(err);
+    }, ms);
+  });
+  return Promise.race([promise, stalled]).finally(() => clearTimeout(timer));
+}
+
 /** Classify an API error as one worth falling back on, with how long to rest the model. */
 export function classifyGeminiError(err: unknown): { reason: UnavailableReason; cooldownSec: number } | null {
+  // A stalled stream is treated like an overloaded model: rest it, try the next.
+  if (err instanceof GeminiStallError) return { reason: "overloaded", cooldownSec: 30 };
   const e = err as { status?: number; message?: string } | undefined;
   const msg = String(e?.message ?? "");
   const code = e?.status ?? Number(msg.match(/"code"\s*:\s*(\d{3})/)?.[1]);
@@ -53,31 +79,55 @@ export function classifyGeminiError(err: unknown): { reason: UnavailableReason; 
  * or 404 (retired) is rested for a while and the next one is used, so one
  * exhausted free-tier quota does not take the chat down. Fallback only happens
  * before any text has been streamed to the user.
+ *
+ * A call that sends nothing for `stallTimeoutMs` (before the first chunk or
+ * between chunks) is cancelled and handled like an overloaded model, so a
+ * hung stream can't leave the chat waiting forever.
  */
-export function createGeminiModel(apiKey: string, models: string | string[]): ChatModel {
-  const ai = new GoogleGenAI({ apiKey });
+export interface GeminiModelOptions {
+  /** Default 45 s. */
+  stallTimeoutMs?: number;
+  /** For tests: stands in for the @google/genai client. */
+  client?: { models: Pick<GoogleGenAI["models"], "generateContentStream"> };
+}
+
+export function createGeminiModel(apiKey: string, models: string | string[], options: GeminiModelOptions = {}): ChatModel {
+  const ai = options.client ?? new GoogleGenAI({ apiKey });
+  const stallMs = options.stallTimeoutMs ?? 45_000;
   const list = [...new Set((Array.isArray(models) ? models : [models]).map((m) => m.trim()).filter(Boolean))];
   if (list.length === 0) throw new Error("createGeminiModel: no model given");
   const restUntil = new Map<string, number>();
 
   async function stepWith(model: string, args: Parameters<ChatModel["step"]>[0], emitted: { any: boolean }) {
     const { system, contents, tools, signal, onText } = args;
-    const stream = await ai.models.generateContentStream({
+    // Cancelled by the caller (client went away) or by the stall timer.
+    const local = new AbortController();
+    const abortSignal = signal ? AbortSignal.any([signal, local.signal]) : local.signal;
+    const stream = await withinStallTimeout(
+      ai.models.generateContentStream({
+        model,
+        contents,
+        config: {
+          systemInstruction: system,
+          tools: [{ functionDeclarations: tools }],
+          temperature: 0.3,
+          abortSignal,
+        },
+      }),
+      stallMs,
       model,
-      contents,
-      config: {
-        systemInstruction: system,
-        tools: [{ functionDeclarations: tools }],
-        temperature: 0.3,
-        abortSignal: signal,
-      },
-    });
+      local,
+    );
 
     const parts: Part[] = [];
     const calls: ModelCall[] = [];
     let text = "";
     let usage: { inputTokens: number; outputTokens: number } | undefined;
-    for await (const chunk of stream) {
+    const chunks = stream[Symbol.asyncIterator]();
+    for (;;) {
+      const next = await withinStallTimeout(chunks.next(), stallMs, model, local);
+      if (next.done) break;
+      const chunk = next.value;
       // Cumulative per response; the last chunk carries the final counts.
       const u = chunk.usageMetadata;
       if (u) {

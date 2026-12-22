@@ -1087,7 +1087,7 @@ async function main() {
   if (values.resume || values.report) console.log(dim(`Kept ${kept.size} result(s) from ${path.basename(outPath)}.`));
 
   const concurrency = Math.max(1, Number(values.concurrency) || 1);
-  const model = createGeminiModel(env.GEMINI_API_KEY ?? "", env.GEMINI_MODEL); // unused with --report
+  const model = createGeminiModel(env.GEMINI_API_KEY ?? "", env.GEMINI_MODEL, { stallTimeoutMs: env.GEMINI_STALL_TIMEOUT_SEC * 1000 }); // unused with --report
   const createdUsers: string[] = [];
   const results: IntentResult[] = new Array(intents.length);
   const startedAt = new Date();

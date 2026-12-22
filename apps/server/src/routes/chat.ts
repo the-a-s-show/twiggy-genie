@@ -18,7 +18,7 @@
 import express, { Router } from "express";
 import { z } from "zod";
 import { runChat, type ChatEvent, type ChatModel } from "../chat/agent.js";
-import { createGeminiModel, createGeminiTranscriber, LlmUnavailableError, type Transcriber } from "../chat/gemini.js";
+import { createGeminiModel, createGeminiTranscriber, GeminiStallError, LlmUnavailableError, type Transcriber } from "../chat/gemini.js";
 import { env } from "../lib/env.js";
 import { startSse } from "../lib/sse.js";
 import { chatLimiter } from "../middleware/limits.js";
@@ -42,7 +42,9 @@ export type ModelProvider = () => ChatModel | null;
 let geminiModel: ChatModel | null = null;
 export const defaultModelProvider: ModelProvider = () => {
   if (!env.GEMINI_API_KEY) return null;
-  geminiModel ??= createGeminiModel(env.GEMINI_API_KEY, [env.GEMINI_MODEL, ...env.GEMINI_FALLBACK_MODELS]);
+  geminiModel ??= createGeminiModel(env.GEMINI_API_KEY, [env.GEMINI_MODEL, ...env.GEMINI_FALLBACK_MODELS], {
+    stallTimeoutMs: env.GEMINI_STALL_TIMEOUT_SEC * 1000,
+  });
   return geminiModel;
 };
 
@@ -63,6 +65,9 @@ export function describeChatError(err: unknown): { error: string; message: strin
       return { error: "LLM_OVERLOADED", message: "The AI model is overloaded right now. Please try again in a moment." };
     }
     return { error: "LLM_MODEL_NOT_FOUND", message: "The configured AI model is not available. Check GEMINI_MODEL in the server .env." };
+  }
+  if (err instanceof GeminiStallError) {
+    return { error: "LLM_TIMEOUT", message: "The AI model stopped responding partway through. Please try again." };
   }
   return { error: "LLM_ERROR", message: "The assistant ran into a problem. Please try again." };
 }
