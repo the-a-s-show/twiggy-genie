@@ -77,6 +77,18 @@ export const api = {
   cancelOrder: (id: string) => request<{ order: Order }>("POST", `/api/orders/${encodeURIComponent(id)}/cancel`),
   suggestions: () => request<OrderContext>("GET", "/api/suggestions"),
 
+  /** Voice fallback: the server transcribes a recorded clip. */
+  transcribe: async (audio: Blob, signal?: AbortSignal): Promise<{ text: string }> => {
+    const res = await fetch("/api/transcribe", {
+      method: "POST",
+      headers: { ...authHeaders(), "Content-Type": (audio.type || "audio/webm").split(";")[0] },
+      body: audio,
+      signal,
+    });
+    if (!res.ok) throw await toApiError(res);
+    return res.json() as Promise<{ text: string }>;
+  },
+
   createGroup: (restaurantId?: string) =>
     request<{ code: string; shareUrl: string; group: GroupSummary; reused: boolean }>("POST", "/api/group", restaurantId ? { restaurantId } : {}),
   /** Public: works without a token. */

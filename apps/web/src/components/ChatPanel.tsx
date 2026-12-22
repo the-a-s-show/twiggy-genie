@@ -1,7 +1,18 @@
-import { ArrowUp, CloudSun, MessageSquarePlus, Mic, MicOff, Sparkles, Square, Volume2, VolumeX } from "lucide-react";
+import { ArrowUp, CloudSun, Loader2, MessageSquarePlus, Mic, MicOff, Sparkles, Square, Volume2, VolumeX } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ApiError, api } from "../lib/api";
-import { canSpeak, getSpeechRecognition, speak, stopSpeaking, transcriptOf, type SpeechRecognitionLike } from "../lib/speech";
+import {
+  canRecord,
+  canSpeak,
+  getSpeechRecognition,
+  recorderPreferred,
+  speak,
+  startRecording,
+  stopSpeaking,
+  transcriptOf,
+  type Recording,
+  type SpeechRecognitionLike,
+} from "../lib/speech";
 import { streamSse } from "../lib/sse";
 import type { Cart, Order, OrderContext, ToolError } from "../lib/types";
 import { Markdown } from "./Markdown";
@@ -32,7 +43,12 @@ const HISTORY_LIMIT = 20;
 
 /** Browser speech support, detected once (Chrome/Edge/Safari have recognition; most have synthesis). */
 const SpeechRecognition = getSpeechRecognition();
+/** Without (working) recognition, record and transcribe on the server instead. */
+const CAN_RECORD = canRecord();
+const VOICE_IN = !!SpeechRecognition || CAN_RECORD;
 const SPEECH_OUT = canSpeak();
+/** Recognizer errors meaning its cloud service is unreachable or disabled in this browser. */
+const RECOGNIZER_UNREACHABLE = new Set(["network", "service-not-allowed", "language-not-supported"]);
 
 let seq = 0;
 const newId = () => `m${Date.now().toString(36)}${(seq++).toString(36)}`;
@@ -63,6 +79,10 @@ export function ChatPanel({
   const recRef = useRef<SpeechRecognitionLike | null>(null);
   const heardRef = useRef("");
   const discardSpeechRef = useRef(false);
+  const fallBackRef = useRef(false);
+  const recordingRef = useRef<Recording | null>(null);
+  const transcribeAbortRef = useRef<AbortController | null>(null);
+  const [transcribing, setTranscribing] = useState(false);
   const sendRef = useRef<(text: string) => Promise<void>>(async () => {});
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -81,6 +101,8 @@ export function ChatPanel({
       abortRef.current?.abort();
       discardSpeechRef.current = true;
       recRef.current?.abort();
+      recordingRef.current?.cancel();
+      transcribeAbortRef.current?.abort();
       stopSpeaking();
     },
     [],
@@ -202,12 +224,23 @@ export function ChatPanel({
   }
 
   function toggleMic() {
-    if (!SpeechRecognition || streaming) return;
+    if (streaming || transcribing) return;
     if (recRef.current) {
       recRef.current.stop(); // onend sends what was heard
       return;
     }
+    if (recordingRef.current) {
+      void finishRecording();
+      return;
+    }
     stopSpeaking(); // don't let Genie hear itself
+    if (SpeechRecognition && !recorderPreferred.get()) startNative();
+    else if (CAN_RECORD) void startRecorder();
+  }
+
+  /** The browser's own recognizer: live words in the box, sent when speech ends. */
+  function startNative() {
+    if (!SpeechRecognition) return;
     const rec = new SpeechRecognition();
     rec.lang = "en-IN"; // Indian English; copes with Hinglish too
     rec.interimResults = true;
@@ -215,13 +248,19 @@ export function ChatPanel({
     rec.maxAlternatives = 1;
     heardRef.current = "";
     discardSpeechRef.current = false;
+    fallBackRef.current = false;
     rec.onresult = (e) => {
       heardRef.current = transcriptOf(e);
       setInput(heardRef.current);
     };
     rec.onerror = (e) => {
-      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+      if (e.error === "not-allowed") {
         setNotice("Microphone access is blocked. Allow it in the browser's site settings to talk to Genie.");
+      } else if (RECOGNIZER_UNREACHABLE.has(e.error) && CAN_RECORD) {
+        // The recognizer needs its vendor's cloud service, which this browser
+        // can't reach (Brave, Arc, Opera...). Record and transcribe on our server instead, from now on.
+        recorderPreferred.set();
+        fallBackRef.current = true;
       } else if (e.error !== "no-speech" && e.error !== "aborted") {
         setNotice(`Voice input stopped (${e.error}). You can still type.`);
       }
@@ -231,6 +270,11 @@ export function ChatPanel({
       setListening(false);
       const heard = heardRef.current.trim();
       heardRef.current = "";
+      if (fallBackRef.current && !discardSpeechRef.current) {
+        fallBackRef.current = false;
+        void startRecorder();
+        return;
+      }
       // Same path as typing: "yes" / "place it" still meets every confirmation gate.
       if (heard && !discardSpeechRef.current) void sendRef.current(heard);
     };
@@ -242,6 +286,49 @@ export function ChatPanel({
     } catch {
       recRef.current = null;
       setListening(false);
+    }
+  }
+
+  /** Fallback: record a clip (stops by itself on a pause), transcribe it on the server, then send it. */
+  async function startRecorder() {
+    setNotice(null);
+    discardSpeechRef.current = false;
+    try {
+      recordingRef.current = await startRecording(() => void finishRecording());
+      setListening(true);
+    } catch (err) {
+      const denied = err instanceof DOMException && (err.name === "NotAllowedError" || err.name === "SecurityError");
+      setNotice(
+        denied
+          ? "Microphone access is blocked. Allow it in the browser's site settings to talk to Genie."
+          : "Couldn't start the microphone. Check that one is connected, or type instead.",
+      );
+    }
+  }
+
+  async function finishRecording() {
+    const recording = recordingRef.current;
+    if (!recording) return;
+    recordingRef.current = null;
+    setListening(false);
+    const clip = await recording.stop();
+    if (discardSpeechRef.current) return;
+    if (clip.size === 0) {
+      setNotice("Didn't catch that. Tap the mic and speak a little louder.");
+      return;
+    }
+    const abort = new AbortController();
+    transcribeAbortRef.current = abort;
+    setTranscribing(true);
+    try {
+      const { text } = await api.transcribe(clip, abort.signal);
+      if (text.trim()) void sendRef.current(text);
+      else setNotice("Didn't catch that. Tap the mic and try again.");
+    } catch (err) {
+      if (!abort.signal.aborted) setNotice(err instanceof Error ? err.message : "Couldn't transcribe that. You can still type.");
+    } finally {
+      transcribeAbortRef.current = null;
+      setTranscribing(false);
     }
   }
 
@@ -380,23 +467,31 @@ export function ChatPanel({
             onKeyDown={onKey}
             rows={1}
             maxLength={4000}
-            placeholder={listening ? "Listening… speak now" : "Ask Genie… e.g. “paneer biryani under ₹350”"}
+            placeholder={
+              listening ? "Listening… speak now" : transcribing ? "Transcribing…" : "Ask Genie… e.g. “paneer biryani under ₹350”"
+            }
             className="max-h-32 min-h-10 flex-1 resize-none rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-200 field-sizing-content"
             aria-label="Message Genie"
           />
-          {SpeechRecognition && (
+          {VOICE_IN && (
             <Button
               type="button"
               variant={listening ? "primary" : "secondary"}
               onClick={toggleMic}
-              disabled={streaming}
+              disabled={streaming || transcribing}
               aria-pressed={listening}
               aria-label={listening ? "Stop listening" : "Speak to Genie"}
               title={listening ? "Listening… click to stop" : "Speak (English or Hinglish)"}
               className={cx("relative size-10 !p-0", listening && "!bg-red-500 hover:!bg-red-600")}
             >
               {listening && <span className="absolute inset-0 animate-ping rounded-lg bg-red-400 opacity-60" aria-hidden />}
-              {listening ? <MicOff className="relative size-4" /> : <Mic className="size-4" />}
+              {transcribing ? (
+                <Loader2 className="size-4 animate-spin" aria-label="Transcribing" />
+              ) : listening ? (
+                <MicOff className="relative size-4" />
+              ) : (
+                <Mic className="size-4" />
+              )}
             </Button>
           )}
           {streaming ? (

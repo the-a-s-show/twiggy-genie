@@ -132,3 +132,53 @@ export function createGeminiModel(apiKey: string, models: string | string[]): Ch
     },
   };
 }
+
+// ---------------------------------------------------------------------------
+// Speech to text (voice input fallback)
+// ---------------------------------------------------------------------------
+
+export interface Transcriber {
+  transcribe(audio: Buffer, mimeType: string, signal?: AbortSignal): Promise<string>;
+}
+
+const TRANSCRIBE_PROMPT =
+  "Transcribe this voice message to a food ordering assistant exactly as spoken. " +
+  "It may be English, Hindi or Hinglish: write Hindi words in Latin script (e.g. \"kuch spicy chahiye\"), " +
+  "and numbers as digits (\"₹300\", \"2 plates\"). Output only the transcript, with no quotes or notes. " +
+  "If there is no speech, output nothing.";
+
+/**
+ * Transcribes recorded audio with Gemini, for browsers whose built-in speech
+ * recognition is missing or cannot reach its cloud service. Uses the same
+ * model fallback as chat.
+ */
+export function createGeminiTranscriber(apiKey: string, models: string[]): Transcriber {
+  const ai = new GoogleGenAI({ apiKey });
+  const list = [...new Set(models.map((m) => m.trim()).filter(Boolean))];
+  const restUntil = new Map<string, number>();
+  return {
+    async transcribe(audio, mimeType, signal) {
+      const now = Date.now();
+      const order = [...list.filter((m) => (restUntil.get(m) ?? 0) <= now), ...list.filter((m) => (restUntil.get(m) ?? 0) > now)];
+      let last: { reason: UnavailableReason; err: unknown } | undefined;
+      for (const model of order) {
+        try {
+          const res = await ai.models.generateContent({
+            model,
+            contents: [{ role: "user", parts: [{ inlineData: { mimeType, data: audio.toString("base64") } }, { text: TRANSCRIBE_PROMPT }] }],
+            config: { temperature: 0, abortSignal: signal },
+          });
+          restUntil.delete(model);
+          return (res.text ?? "").trim().replace(/^["“]|["”]$/g, "");
+        } catch (err) {
+          const kind = signal?.aborted ? null : classifyGeminiError(err);
+          if (!kind) throw err;
+          restUntil.set(model, Date.now() + kind.cooldownSec * 1000);
+          if (!last || kind.reason === "quota") last = { reason: kind.reason, err };
+        }
+      }
+      const soonest = Math.min(...list.map((m) => restUntil.get(m) ?? Date.now()));
+      throw new LlmUnavailableError(last!.reason, Math.max(0, Math.round((soonest - Date.now()) / 1000)), last!.err);
+    },
+  };
+}

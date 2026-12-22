@@ -96,3 +96,106 @@ export function speak(text: string) {
 export function stopSpeaking() {
   if (canSpeak()) window.speechSynthesis.cancel();
 }
+
+// ---------------------------------------------------------------------------
+// Recording fallback: when the browser has no speech recognition, or its
+// recognizer cannot reach its cloud service (Brave, Arc, Opera and other
+// Chromium browsers report "network"), record the clip and let the server
+// transcribe it (POST /api/transcribe).
+// ---------------------------------------------------------------------------
+
+export const canRecord = () =>
+  typeof window !== "undefined" && !!navigator.mediaDevices?.getUserMedia && typeof window.MediaRecorder !== "undefined";
+
+const FALLBACK_KEY = "twiggy.voice.useRecorder";
+/** Remembered once the browser's recognizer has failed with a network error. */
+export const recorderPreferred = {
+  get: () => localStorage.getItem(FALLBACK_KEY) === "1",
+  set: () => localStorage.setItem(FALLBACK_KEY, "1"),
+};
+
+function pickMimeType(): string | undefined {
+  const types = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus", "audio/ogg"];
+  return types.find((t) => MediaRecorder.isTypeSupported(t));
+}
+
+export interface Recording {
+  /** Stop and get the clip (empty Blob if nothing was said). */
+  stop(): Promise<Blob>;
+  /** Stop and throw the clip away. */
+  cancel(): void;
+}
+
+/**
+ * Record from the microphone until `stop()`, or until the speaker pauses
+ * (≈1.5 s of quiet after some speech), nobody speaks for 8 s, or 30 s pass;
+ * then `onAutoStop` fires and the caller should call `stop()`.
+ */
+export async function startRecording(onAutoStop: () => void): Promise<Recording> {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  const mimeType = pickMimeType();
+  const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+  const chunks: Blob[] = [];
+  recorder.ondataavailable = (e) => e.data.size > 0 && chunks.push(e.data);
+
+  // Silence detection on the live input level.
+  const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  const ctx = AudioCtx ? new AudioCtx() : null;
+  const analyser = ctx?.createAnalyser();
+  if (ctx && analyser) {
+    analyser.fftSize = 1024;
+    ctx.createMediaStreamSource(stream).connect(analyser);
+  }
+  const samples = new Float32Array(analyser?.fftSize ?? 0);
+  const started = Date.now();
+  let spoke = false;
+  let lastLoud = started;
+  let done = false;
+  const timer = window.setInterval(() => {
+    const now = Date.now();
+    if (analyser) {
+      analyser.getFloatTimeDomainData(samples);
+      const rms = Math.sqrt(samples.reduce((s, v) => s + v * v, 0) / samples.length);
+      if (rms > 0.02) {
+        spoke = true;
+        lastLoud = now;
+      }
+    }
+    const pause = spoke && now - lastLoud > 1500;
+    const nobody = !spoke && now - started > 8000;
+    if (pause || nobody || now - started > 30_000) {
+      window.clearInterval(timer);
+      if (!done) onAutoStop();
+    }
+  }, 100);
+
+  const release = () => {
+    done = true;
+    window.clearInterval(timer);
+    stream.getTracks().forEach((t) => t.stop());
+    void ctx?.close().catch(() => {});
+  };
+
+  recorder.start(250);
+  return {
+    stop: () =>
+      new Promise<Blob>((resolve) => {
+        if (recorder.state === "inactive") {
+          release();
+          resolve(new Blob(spoke ? chunks : [], { type: recorder.mimeType }));
+          return;
+        }
+        recorder.onstop = () => {
+          release();
+          // Nothing above the noise floor: don't spend a transcription on silence.
+          resolve(new Blob(spoke || !analyser ? chunks : [], { type: recorder.mimeType || mimeType || "audio/webm" }));
+        };
+        recorder.stop();
+      }),
+    cancel: () => {
+      recorder.onstop = null;
+      if (recorder.state !== "inactive") recorder.stop();
+      release();
+    },
+  };
+}

@@ -15,10 +15,10 @@
  * Without GEMINI_API_KEY the route answers 503 { error: "LLM_NOT_CONFIGURED" }
  * before any streaming starts.
  */
-import { Router } from "express";
+import express, { Router } from "express";
 import { z } from "zod";
 import { runChat, type ChatEvent, type ChatModel } from "../chat/agent.js";
-import { createGeminiModel, LlmUnavailableError } from "../chat/gemini.js";
+import { createGeminiModel, createGeminiTranscriber, LlmUnavailableError, type Transcriber } from "../chat/gemini.js";
 import { env } from "../lib/env.js";
 import { startSse } from "../lib/sse.js";
 import { authedUser, requireAuth } from "../middleware/requireAuth.js";
@@ -66,8 +66,59 @@ export function describeChatError(err: unknown): { error: string; message: strin
   return { error: "LLM_ERROR", message: "The assistant ran into a problem. Please try again." };
 }
 
-export function createChatRouter(getModel: ModelProvider = defaultModelProvider) {
+let geminiTranscriber: Transcriber | null = null;
+export const defaultTranscriberProvider = (): Transcriber | null => {
+  if (!env.GEMINI_API_KEY) return null;
+  geminiTranscriber ??= createGeminiTranscriber(env.GEMINI_API_KEY, [env.GEMINI_MODEL, ...env.GEMINI_FALLBACK_MODELS]);
+  return geminiTranscriber;
+};
+
+/** Recorded clips the browser sends (MediaRecorder: webm/ogg/mp4; tests: wav). */
+const AUDIO_TYPES = /^audio\/(webm|ogg|mp4|mpeg|wav|x-wav|aac|flac)$/;
+/** About a minute of Opus audio; voice messages are a few seconds. */
+const MAX_AUDIO_BYTES = 4 * 1024 * 1024;
+
+export function createChatRouter(getModel: ModelProvider = defaultModelProvider, getTranscriber = defaultTranscriberProvider) {
   const router = Router();
+
+  /**
+   * POST /api/transcribe (requireAuth): raw audio body -> { text }.
+   * Voice input fallback for browsers without working speech recognition.
+   * The text goes back to the browser and is sent to /api/chat like typing,
+   * so every confirmation check still applies.
+   */
+  router.post(
+    "/transcribe",
+    requireAuth,
+    express.raw({ type: "audio/*", limit: MAX_AUDIO_BYTES }),
+    async (req, res) => {
+      const mimeType = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+      if (!AUDIO_TYPES.test(mimeType)) {
+        res.status(415).json({ error: "UNSUPPORTED_AUDIO", message: "Send audio/webm, audio/ogg, audio/mp4 or audio/wav." });
+        return;
+      }
+      if (!Buffer.isBuffer(req.body) || req.body.length < 1000) {
+        res.status(400).json({ error: "AUDIO_TOO_SHORT", message: "No speech was recorded. Hold on a moment longer and try again." });
+        return;
+      }
+      const transcriber = getTranscriber();
+      if (!transcriber) {
+        res.status(503).json({ error: "LLM_NOT_CONFIGURED", message: "Voice input needs GEMINI_API_KEY on the server." });
+        return;
+      }
+      const abort = new AbortController();
+      res.on("close", () => abort.abort());
+      try {
+        const text = await transcriber.transcribe(req.body, mimeType, abort.signal);
+        res.json({ text: text.slice(0, 4000) });
+      } catch (err) {
+        if (abort.signal.aborted) return;
+        console.error("[transcribe] failed:", err);
+        const { error, message } = describeChatError(err);
+        res.status(error === "LLM_ERROR" ? 502 : 503).json({ error, message });
+      }
+    },
+  );
 
   router.post("/chat", requireAuth, async (req, res) => {
     const body = parseOr400(ChatBody, req.body, res);
