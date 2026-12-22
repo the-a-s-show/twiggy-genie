@@ -18,46 +18,117 @@ function compactParts(parts: Part[]): Part[] {
   return out;
 }
 
-export function createGeminiModel(apiKey: string, model: string): ChatModel {
-  const ai = new GoogleGenAI({ apiKey });
-  return {
-    async step({ system, contents, tools, signal, onText }) {
-      const stream = await ai.models.generateContentStream({
-        model,
-        contents,
-        config: {
-          systemInstruction: system,
-          tools: [{ functionDeclarations: tools }],
-          temperature: 0.3,
-          abortSignal: signal,
-        },
-      });
+/** Why a model could not answer: out of quota, overloaded, or not offered to this key. */
+export type UnavailableReason = "quota" | "overloaded" | "not_found";
 
-      const parts: Part[] = [];
-      const calls: ModelCall[] = [];
-      let text = "";
-      let usage: { inputTokens: number; outputTokens: number } | undefined;
-      for await (const chunk of stream) {
-        // Cumulative per response; the last chunk carries the final counts.
-        const u = chunk.usageMetadata;
-        if (u) {
-          usage = {
-            inputTokens: (u.promptTokenCount ?? 0) + (u.toolUsePromptTokenCount ?? 0),
-            outputTokens: (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0),
-          };
+/** Every configured model is unavailable right now. */
+export class LlmUnavailableError extends Error {
+  constructor(
+    readonly reason: UnavailableReason,
+    /** Seconds until the soonest model is expected back, when known. */
+    readonly retryAfterSec: number | undefined,
+    cause: unknown,
+  ) {
+    super(`All Gemini models unavailable (${reason})`, { cause });
+    this.name = "LlmUnavailableError";
+  }
+}
+
+/** Classify an API error as one worth falling back on, with how long to rest the model. */
+export function classifyGeminiError(err: unknown): { reason: UnavailableReason; cooldownSec: number } | null {
+  const e = err as { status?: number; message?: string } | undefined;
+  const msg = String(e?.message ?? "");
+  const code = e?.status ?? Number(msg.match(/"code"\s*:\s*(\d{3})/)?.[1]);
+  const retry = Number(msg.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/)?.[1]);
+  if (code === 429 || /RESOURCE_EXHAUSTED|exceeded your current quota/i.test(msg)) {
+    return { reason: "quota", cooldownSec: Number.isFinite(retry) && retry > 0 ? retry : 60 };
+  }
+  if (code === 503 || /UNAVAILABLE|high demand|overloaded/i.test(msg)) return { reason: "overloaded", cooldownSec: 30 };
+  if (code === 404 || /NOT_FOUND|no longer available/i.test(msg)) return { reason: "not_found", cooldownSec: 24 * 3600 };
+  return null;
+}
+
+/**
+ * `models` is tried in order. A model that answers 429 (quota), 503 (overloaded)
+ * or 404 (retired) is rested for a while and the next one is used, so one
+ * exhausted free-tier quota does not take the chat down. Fallback only happens
+ * before any text has been streamed to the user.
+ */
+export function createGeminiModel(apiKey: string, models: string | string[]): ChatModel {
+  const ai = new GoogleGenAI({ apiKey });
+  const list = [...new Set((Array.isArray(models) ? models : [models]).map((m) => m.trim()).filter(Boolean))];
+  if (list.length === 0) throw new Error("createGeminiModel: no model given");
+  const restUntil = new Map<string, number>();
+
+  async function stepWith(model: string, args: Parameters<ChatModel["step"]>[0], emitted: { any: boolean }) {
+    const { system, contents, tools, signal, onText } = args;
+    const stream = await ai.models.generateContentStream({
+      model,
+      contents,
+      config: {
+        systemInstruction: system,
+        tools: [{ functionDeclarations: tools }],
+        temperature: 0.3,
+        abortSignal: signal,
+      },
+    });
+
+    const parts: Part[] = [];
+    const calls: ModelCall[] = [];
+    let text = "";
+    let usage: { inputTokens: number; outputTokens: number } | undefined;
+    for await (const chunk of stream) {
+      // Cumulative per response; the last chunk carries the final counts.
+      const u = chunk.usageMetadata;
+      if (u) {
+        usage = {
+          inputTokens: (u.promptTokenCount ?? 0) + (u.toolUsePromptTokenCount ?? 0),
+          outputTokens: (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0),
+        };
+      }
+      for (const part of chunk.candidates?.[0]?.content?.parts ?? []) {
+        parts.push(part);
+        if (part.text && !part.thought) {
+          text += part.text;
+          emitted.any = true;
+          onText(part.text);
         }
-        for (const part of chunk.candidates?.[0]?.content?.parts ?? []) {
-          parts.push(part);
-          if (part.text && !part.thought) {
-            text += part.text;
-            onText(part.text);
-          }
-          if (part.functionCall?.name) {
-            calls.push({ id: part.functionCall.id, name: part.functionCall.name, args: part.functionCall.args ?? {} });
+        if (part.functionCall?.name) {
+          calls.push({ id: part.functionCall.id, name: part.functionCall.name, args: part.functionCall.args ?? {} });
+        }
+      }
+    }
+    return { text, calls, parts: compactParts(parts), usage };
+  }
+
+  return {
+    async step(args) {
+      const now = Date.now();
+      // Rested models go last (soonest back first) rather than being skipped:
+      // if everything is resting, still try once before giving up.
+      const ready = list.filter((m) => (restUntil.get(m) ?? 0) <= now);
+      const resting = list.filter((m) => (restUntil.get(m) ?? 0) > now).sort((a, b) => restUntil.get(a)! - restUntil.get(b)!);
+      let last: { reason: UnavailableReason; err: unknown } | undefined;
+
+      for (const model of [...ready, ...resting]) {
+        const emitted = { any: false };
+        try {
+          const out = await stepWith(model, args, emitted);
+          restUntil.delete(model);
+          return out;
+        } catch (err) {
+          const kind = args.signal?.aborted || emitted.any ? null : classifyGeminiError(err);
+          if (!kind) throw err;
+          restUntil.set(model, Date.now() + kind.cooldownSec * 1000);
+          console.warn(`[gemini] ${model} unavailable (${kind.reason}); resting ${Math.round(kind.cooldownSec)}s`);
+          // Quota beats overloaded beats not_found when reporting why nothing worked.
+          if (!last || kind.reason === "quota" || (kind.reason === "overloaded" && last.reason === "not_found")) {
+            last = { reason: kind.reason, err };
           }
         }
       }
-      return { text, calls, parts: compactParts(parts), usage };
+      const soonest = Math.min(...list.map((m) => restUntil.get(m) ?? Date.now()));
+      throw new LlmUnavailableError(last!.reason, Math.max(0, Math.round((soonest - Date.now()) / 1000)), last!.err);
     },
   };
 }

@@ -14,6 +14,11 @@ const EnvSchema = z.object({
     .optional()
     .transform((v) => (v && v.trim() ? v.trim() : undefined)),
   GEMINI_MODEL: z.string().min(1).default("gemini-3.8-flash"),
+  /** Comma list tried in order when GEMINI_MODEL is out of quota, overloaded or retired. */
+  GEMINI_FALLBACK_MODELS: z
+    .string()
+    .default("gemini-3.1-flash-lite,gemini-3.5-flash")
+    .transform((v) => v.split(",").map((m) => m.trim()).filter(Boolean)),
 });
 
 const parsed = EnvSchema.safeParse(process.env);

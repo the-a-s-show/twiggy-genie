@@ -18,7 +18,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { runChat, type ChatEvent, type ChatModel } from "../chat/agent.js";
-import { createGeminiModel } from "../chat/gemini.js";
+import { createGeminiModel, LlmUnavailableError } from "../chat/gemini.js";
 import { env } from "../lib/env.js";
 import { startSse } from "../lib/sse.js";
 import { authedUser, requireAuth } from "../middleware/requireAuth.js";
@@ -41,9 +41,30 @@ export type ModelProvider = () => ChatModel | null;
 let geminiModel: ChatModel | null = null;
 export const defaultModelProvider: ModelProvider = () => {
   if (!env.GEMINI_API_KEY) return null;
-  geminiModel ??= createGeminiModel(env.GEMINI_API_KEY, env.GEMINI_MODEL);
+  geminiModel ??= createGeminiModel(env.GEMINI_API_KEY, [env.GEMINI_MODEL, ...env.GEMINI_FALLBACK_MODELS]);
   return geminiModel;
 };
+
+/** Turn a model failure into something the user can act on. */
+export function describeChatError(err: unknown): { error: string; message: string } {
+  if (err instanceof LlmUnavailableError) {
+    const wait = err.retryAfterSec;
+    const when =
+      wait === undefined || wait < 90
+        ? "in a minute"
+        : wait < 2 * 3600
+          ? `in about ${Math.ceil(wait / 60)} minutes`
+          : `in about ${Math.round(wait / 3600)} hours`;
+    if (err.reason === "quota") {
+      return { error: "LLM_QUOTA_EXCEEDED", message: `Genie has used up its AI quota for now. Please try again ${when}.` };
+    }
+    if (err.reason === "overloaded") {
+      return { error: "LLM_OVERLOADED", message: "The AI model is overloaded right now. Please try again in a moment." };
+    }
+    return { error: "LLM_MODEL_NOT_FOUND", message: "The configured AI model is not available. Check GEMINI_MODEL in the server .env." };
+  }
+  return { error: "LLM_ERROR", message: "The assistant ran into a problem. Please try again." };
+}
 
 export function createChatRouter(getModel: ModelProvider = defaultModelProvider) {
   const router = Router();
@@ -78,7 +99,8 @@ export function createChatRouter(getModel: ModelProvider = defaultModelProvider)
     } catch (err) {
       if (abort.signal.aborted) return; // client went away
       console.error("[chat] failed:", err);
-      emit("error", { error: "LLM_ERROR", message: "The assistant ran into a problem. Please try again." });
+      const { error, message } = describeChatError(err);
+      emit("error", { error, message });
       emit("done", { steps: 0, stopReason: "error" });
     } finally {
       sse.close();

@@ -50,7 +50,7 @@ import {
   type Emit,
   type HistoryMessage,
 } from "../chat/agent.js";
-import { createGeminiModel } from "../chat/gemini.js";
+import { createGeminiModel, LlmUnavailableError } from "../chat/gemini.js";
 import { stopSimulator } from "../core/simulator.js";
 import { findAllergenConflicts, formatInr, isDietCompatible } from "../core/guardrails.js";
 import { resolveCityCoords } from "../lib/cities.js";
@@ -226,7 +226,12 @@ class ModelUnavailableError extends Error {
   }
 }
 
+/** The adapter wraps 429/503/404 in LlmUnavailableError; look at the API error inside. */
+const unwrap = (err: unknown): unknown => (err instanceof LlmUnavailableError ? err.cause : err);
+
 function isRetryable(err: unknown): boolean {
+  if (err instanceof LlmUnavailableError && err.reason !== "not_found") return true;
+  err = unwrap(err);
   if (err instanceof ModelUnavailableError || /MODEL_UNAVAILABLE/.test(String(err))) return true;
   const status = (err as { status?: number })?.status;
   if (status === 429 || (typeof status === "number" && status >= 500)) return true;
@@ -239,6 +244,7 @@ function isRetryable(err: unknown): boolean {
  */
 /** Gemini 429s carry a RetryInfo delay ("retryDelay": "37s"); prefer it over our own backoff. */
 function suggestedDelayMs(err: unknown): number | null {
+  err = unwrap(err);
   const m = /retryDelay\\*"?\s*:\s*\\*"(\d+(?:\.\d+)?)s/.exec(String(err instanceof Error ? err.message : err));
   return m ? Math.ceil(Number(m[1]) * 1000) : null;
 }

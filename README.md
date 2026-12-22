@@ -119,6 +119,13 @@ and streams `token`, `tool_call`, `tool_result`, `cart_updated`, `order_placed`,
 default `gemini-3.8-flash`) in `apps/server/.env`; without a key it answers
 `503 { "error": "LLM_NOT_CONFIGURED" }`.
 
+If the model answers 429 (quota used up), 503 (overloaded) or 404 (retired), the chat
+rests it and tries the next one in `GEMINI_FALLBACK_MODELS` (default
+`gemini-3.1-flash-lite,gemini-3.5-flash`). If every model is unavailable, the `error`
+event says why (`LLM_QUOTA_EXCEEDED`, `LLM_OVERLOADED`, `LLM_MODEL_NOT_FOUND`) and
+roughly when to try again. The evals use `GEMINI_MODEL` only, so their numbers
+belong to one model.
+
 Besides the prompt rules, the chat agent enforces these in code
 (`apps/server/src/chat/agent.ts`), on top of the commerce guardrails:
 
