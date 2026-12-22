@@ -4,6 +4,7 @@ import { useAuth } from "./auth";
 import { AuthModal } from "./components/AuthModal";
 import { CartPanel } from "./components/CartPanel";
 import { ChatPanel } from "./components/ChatPanel";
+import { GroupOrderPage } from "./components/GroupOrderPage";
 import { OrderTracker } from "./components/OrderTracker";
 import { ProfileBar } from "./components/ProfileBar";
 import { ProfileEditor } from "./components/ProfileEditor";
@@ -150,7 +151,7 @@ function Workspace() {
         </div>
         <div className={cx("min-h-0 flex-col gap-4", tab === "chat" ? "hidden lg:flex" : "flex")}>
           <div className={cx("min-h-0 flex-col lg:flex lg:flex-[1_1_0]", tab === "cart" ? "flex flex-1" : "hidden")}>
-            <CartPanel cart={cart} loading={cartLoading} error={cartError} onClear={onClearCart} flash={cartFlash} />
+            <CartPanel cart={cart} loading={cartLoading} error={cartError} onClear={onClearCart} onCartReplaced={onCartUpdated} flash={cartFlash} />
           </div>
           <div className={cx("min-h-0 flex-col lg:flex lg:flex-[1_1_0]", tab === "orders" ? "flex flex-1" : "hidden")}>
             <OrderTracker
@@ -192,8 +193,16 @@ function Workspace() {
   );
 }
 
+/** `?group=CODE` opens the public guest page for a group order (no router needed). */
+function groupCodeFromUrl(): string | null {
+  const code = new URLSearchParams(window.location.search).get("group")?.trim().toUpperCase();
+  return code && /^[A-Z0-9]{4,12}$/.test(code) ? code : null;
+}
+
 export default function App() {
   const { user, loading } = useAuth();
+  const [groupCode] = useState(groupCodeFromUrl);
+  if (groupCode) return <GroupOrderPage code={groupCode} />;
   return (
     <div className="flex h-dvh flex-col">
       {loading ? (

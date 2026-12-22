@@ -84,3 +84,74 @@ export interface ToolError {
 
 export const isTerminal = (s: OrderStatus) => s === "DELIVERED" || s === "CANCELLED";
 export const formatInr = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
+
+/** GET /api/suggestions */
+export interface OrderContext {
+  mealPeriod: "breakfast" | "lunch" | "evening snacks" | "dinner" | "late night";
+  label: string;
+  weatherSummary: string | null;
+  suggestedPrompt: string;
+}
+
+/** Group orders (apps/server/src/core/group.ts). */
+export interface GroupSummary {
+  code: string;
+  status: "OPEN" | "MERGED";
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface GroupDish {
+  id: string;
+  name: string;
+  description: string;
+  price: number;
+  diet: Diet;
+  spiceLevel: string;
+  allergens: string[];
+  orderable: boolean;
+  blockedReason: string | null;
+}
+
+export interface GroupGuest {
+  guestName: string;
+  items: { id: string; dishId: string; name: string; price: number; quantity: number; lineTotal: number }[];
+  subtotal: number;
+}
+
+export interface GroupView extends GroupSummary {
+  expired: boolean;
+  hostFirstName: string;
+  groupDiet: Diet;
+  restaurant: {
+    id: string;
+    name: string;
+    cuisine: string;
+    description: string;
+    city: string;
+    rating: number;
+    isOpen: boolean;
+    opensAt: string;
+    closesAt: string;
+  };
+  dishes: GroupDish[];
+  guests: GroupGuest[];
+  itemCount: number;
+  subtotal: number;
+  deliveryFee: number;
+  total: number;
+}
+
+export interface GroupMergeLine {
+  dishId: string;
+  name: string;
+  quantity: number;
+  guests: string[];
+}
+
+export interface GroupMergeResult {
+  group: GroupSummary;
+  merged: GroupMergeLine[];
+  skipped: (GroupMergeLine & { code: string; message: string })[];
+  cart: Cart;
+}

@@ -6,13 +6,23 @@
  *   GET    /api/orders             recent orders (?limit=1..50)
  *   POST   /api/orders/:id/cancel  cancel while PLACED or ACCEPTED
  *   GET    /api/orders/:id/stream  SSE live status until DELIVERED or CANCELLED
+ *   GET    /api/suggestions        meal period + weather hint for the empty chat
  *
- * All need `Authorization: Bearer <token>`. Browsers' EventSource cannot send
+ * Group orders (src/core/group.ts):
+ *   POST   /api/group              open a share link for the cart's restaurant (or { restaurantId })
+ *   GET    /api/group/:code        public: restaurant, menu, guests' items, total
+ *   POST   /api/group/:code/items  public: { guestName, dishId, quantity }
+ *   POST   /api/group/:code/merge  host: copy the items into the cart ({ skipConflicts?, replaceCart? })
+ *
+ * All but the two public group routes need `Authorization: Bearer <token>`. Browsers' EventSource cannot send
  * headers, so the UI reads the stream with fetch() and a ReadableStream.
  */
 import { Router, type NextFunction, type Request, type Response } from "express";
 import { CommerceError, cancelOrder, clearCart, listOrders, trackOrder, viewCart, type OrderView } from "../core/commerce.js";
 import { ORDER_FLOW, TERMINAL_STATUSES, subscribeToOrder, type OrderStatusEvent } from "../core/simulator.js";
+import { addGroupItem, createGroup, getGroup, mergeGroup } from "../core/group.js";
+import { corsOrigins } from "../lib/env.js";
+import { getOrderContext } from "../lib/context.js";
 import type { OrderStatus } from "../lib/domain.js";
 import { startSse } from "../lib/sse.js";
 import { authedUser, requireAuth } from "../middleware/requireAuth.js";
@@ -35,6 +45,15 @@ apiRouter.get(
   requireAuth,
   handle(async (req, res) => {
     res.json(await viewCart(authedUser(req)));
+  }),
+);
+
+apiRouter.get(
+  "/suggestions",
+  requireAuth,
+  handle(async (req, res) => {
+    const user = authedUser(req);
+    res.json(await getOrderContext(user.city, user.lat, user.lng));
   }),
 );
 
@@ -135,5 +154,46 @@ apiRouter.get(
     ready = true;
     // Replay updates that raced the snapshot; emit() skips any it already reflects.
     for (const e of queued) emit(e);
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// Group orders
+// ---------------------------------------------------------------------------
+
+/** The web app's origin for share links: the request's Origin if it is an allowed one. */
+function webOrigin(req: Request): string {
+  const origin = req.get("origin");
+  return origin && corsOrigins.includes(origin) ? origin : (corsOrigins[0] ?? "");
+}
+
+apiRouter.post(
+  "/group",
+  requireAuth,
+  handle(async (req, res) => {
+    const { group, reused } = await createGroup(authedUser(req), req.body);
+    res.status(reused ? 200 : 201).json({ code: group.code, shareUrl: `${webOrigin(req)}/?group=${group.code}`, group, reused });
+  }),
+);
+
+apiRouter.get(
+  "/group/:code",
+  handle(async (req, res) => {
+    res.json(await getGroup(req.params.code));
+  }),
+);
+
+apiRouter.post(
+  "/group/:code/items",
+  handle(async (req, res) => {
+    res.status(201).json(await addGroupItem(req.params.code, req.body));
+  }),
+);
+
+apiRouter.post(
+  "/group/:code/merge",
+  requireAuth,
+  handle(async (req, res) => {
+    res.json(await mergeGroup(authedUser(req), req.params.code, req.body));
   }),
 );

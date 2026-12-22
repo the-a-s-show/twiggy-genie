@@ -1,4 +1,4 @@
-import type { Cart, Diet, Order, User } from "./types";
+import type { Cart, Diet, GroupMergeResult, GroupSummary, GroupView, Order, OrderContext, User } from "./types";
 
 const TOKEN_KEY = "twiggy.token";
 
@@ -15,6 +15,8 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code?: string,
     readonly issues?: { path: string; message: string }[],
+    /** The server's `details` object, e.g. the conflicts of a group merge. */
+    readonly details?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -39,8 +41,9 @@ export async function toApiError(res: Response): Promise<ApiError> {
   const message = String(body.message ?? body.error ?? res.statusText ?? "Request failed");
   const code = body.message ? String(body.error) : undefined;
   const issues = Array.isArray(body.issues) ? (body.issues as { path: string; message: string }[]) : undefined;
+  const details = body.details && typeof body.details === "object" ? (body.details as Record<string, unknown>) : undefined;
   if (res.status === 401) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
-  return new ApiError(message, res.status, code, issues);
+  return new ApiError(message, res.status, code, issues, details);
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -72,4 +75,14 @@ export const api = {
   clearCart: () => request<{ cart: Cart }>("DELETE", "/api/cart"),
   listOrders: (limit = 10) => request<{ orders: Order[] }>("GET", `/api/orders?limit=${limit}`),
   cancelOrder: (id: string) => request<{ order: Order }>("POST", `/api/orders/${encodeURIComponent(id)}/cancel`),
+  suggestions: () => request<OrderContext>("GET", "/api/suggestions"),
+
+  createGroup: (restaurantId?: string) =>
+    request<{ code: string; shareUrl: string; group: GroupSummary; reused: boolean }>("POST", "/api/group", restaurantId ? { restaurantId } : {}),
+  /** Public: works without a token. */
+  getGroup: (code: string) => request<GroupView>("GET", `/api/group/${encodeURIComponent(code)}`),
+  addGroupItem: (code: string, input: { guestName: string; dishId: string; quantity: number }) =>
+    request<GroupView>("POST", `/api/group/${encodeURIComponent(code)}/items`, input),
+  mergeGroup: (code: string, opts: { skipConflicts?: boolean; replaceCart?: boolean } = {}) =>
+    request<GroupMergeResult>("POST", `/api/group/${encodeURIComponent(code)}/merge`, opts),
 };

@@ -1,7 +1,8 @@
-import { AlertTriangle, ShoppingBag, Store, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { AlertTriangle, Check, Copy, Link2, RefreshCw, ShoppingBag, Store, Trash2, Users } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "../auth";
-import { formatInr, type Cart } from "../lib/types";
+import { ApiError, api } from "../lib/api";
+import { formatInr, type Cart, type GroupMergeResult, type GroupView } from "../lib/types";
 import { AllergenBadge, Button, DietBadge, PanelHeader, cx } from "./ui";
 
 export function CartPanel({
@@ -9,12 +10,15 @@ export function CartPanel({
   loading,
   error,
   onClear,
+  onCartReplaced,
   flash,
 }: {
   cart: Cart | null;
   loading: boolean;
   error: string | null;
   onClear: () => Promise<void>;
+  /** A group merge changed the cart outside chat. */
+  onCartReplaced: (cart: Cart) => void;
   /** Changes whenever the cart is updated from chat, to pulse the panel. */
   flash: number;
 }) {
@@ -129,6 +133,8 @@ export function CartPanel({
         )}
       </div>
 
+      {!empty && <GroupShare onCartReplaced={onCartReplaced} />}
+
       {!empty && (
         <dl className="space-y-1 border-t border-stone-100 px-4 py-3 text-sm">
           <div className="flex justify-between text-stone-600">
@@ -146,5 +152,166 @@ export function CartPanel({
         </dl>
       )}
     </section>
+  );
+}
+
+type Conflict = { name: string; guests: string[]; message: string };
+
+/**
+ * "Share group link": friends add dishes from the cart's restaurant at
+ * /?group=CODE without logging in; "Merge group items" copies them into this
+ * cart. The merge uses the same cart rules as chat, and the order is still
+ * previewed and confirmed with Genie as usual.
+ */
+function GroupShare({ onCartReplaced }: { onCartReplaced: (cart: Cart) => void }) {
+  const [code, setCode] = useState<string | null>(null);
+  const [view, setView] = useState<GroupView | null>(null);
+  const [busy, setBusy] = useState<"share" | "merge" | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [conflicts, setConflicts] = useState<Conflict[] | null>(null);
+  const [result, setResult] = useState<GroupMergeResult | null>(null);
+  const link = code ? `${window.location.origin}/?group=${code}` : "";
+
+  const refresh = useCallback(async (c: string) => {
+    try {
+      setView(await api.getGroup(c));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load the group");
+    }
+  }, []);
+
+  // Watch for friends' additions while the group is open.
+  useEffect(() => {
+    if (!code || view?.status === "MERGED") return;
+    const t = window.setInterval(() => void refresh(code), 8000);
+    return () => window.clearInterval(t);
+  }, [code, view?.status, refresh]);
+
+  async function copy(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2500);
+    } catch {
+      setCopied(false); // the link stays visible to copy by hand
+    }
+  }
+
+  async function share() {
+    setBusy("share");
+    setError(null);
+    setResult(null);
+    setConflicts(null);
+    try {
+      const { code } = await api.createGroup();
+      setCode(code);
+      await copy(`${window.location.origin}/?group=${code}`);
+      await refresh(code);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not create a group link");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function merge(skipConflicts = false) {
+    if (!code) return;
+    setBusy("merge");
+    setError(null);
+    try {
+      const r = await api.mergeGroup(code, { skipConflicts });
+      setResult(r);
+      setConflicts(null);
+      onCartReplaced(r.cart);
+      await refresh(code);
+    } catch (err) {
+      const list = err instanceof ApiError ? (err.details?.conflicts as Conflict[] | undefined) : undefined;
+      if (list?.length) setConflicts(list);
+      else setError(err instanceof Error ? err.message : "Could not merge");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  if (!code) {
+    return (
+      <div className="border-t border-stone-100 px-4 py-2.5">
+        <Button variant="secondary" size="sm" className="w-full" loading={busy === "share"} onClick={() => void share()}>
+          <Link2 className="size-3.5" />
+          Share group link
+        </Button>
+        {error && <p className="mt-1.5 text-xs text-red-600">{error}</p>}
+      </div>
+    );
+  }
+
+  const guests = view?.guests.length ?? 0;
+  const merged = view?.status === "MERGED";
+  return (
+    <div className="space-y-2 border-t border-stone-100 bg-brand-50/50 px-4 py-3 text-sm" role="status">
+      <div className="flex items-center justify-between gap-2">
+        <p className="flex items-center gap-1.5 font-medium text-stone-900">
+          <Users className="size-4 text-brand-600" />
+          Group order <span className="font-mono text-xs text-stone-500">{code}</span>
+        </p>
+        {!merged && (
+          <button onClick={() => void refresh(code)} className="rounded p-1 text-stone-400 hover:bg-white hover:text-stone-600" aria-label="Refresh group">
+            <RefreshCw className="size-3.5" />
+          </button>
+        )}
+      </div>
+
+      {!merged && (
+        <div className="flex items-center gap-1.5">
+          <input readOnly value={link} onFocus={(e) => e.currentTarget.select()} className="min-w-0 flex-1 rounded-md bg-white px-2 py-1 font-mono text-xs text-stone-600 ring-1 ring-stone-200" aria-label="Group link" />
+          <Button size="sm" variant="secondary" onClick={() => void copy(link)} aria-label="Copy link">
+            {copied ? <Check className="size-3.5 text-green-600" /> : <Copy className="size-3.5" />}
+            {copied ? "Copied" : "Copy"}
+          </Button>
+        </div>
+      )}
+      {copied && <p className="text-xs text-green-700">Link copied. Send it to friends: no login needed.</p>}
+
+      {view && !merged && (
+        <p className="text-xs text-stone-600">
+          {view.itemCount === 0
+            ? "Waiting for friends to add dishes…"
+            : `${view.itemCount} item${view.itemCount === 1 ? "" : "s"} from ${guests} friend${guests === 1 ? "" : "s"} · ${formatInr(view.subtotal)}`}
+        </p>
+      )}
+
+      {conflicts && (
+        <div className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-800 ring-1 ring-red-200">
+          <p className="font-medium">Some group items can't go in your cart:</p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-4">
+            {conflicts.map((c) => (
+              <li key={c.name}>
+                {c.message} <span className="text-red-600">({c.guests.join(", ")})</span>
+              </li>
+            ))}
+          </ul>
+          <Button size="sm" variant="danger" className="mt-2" loading={busy === "merge"} onClick={() => void merge(true)}>
+            Merge the rest
+          </Button>
+        </div>
+      )}
+
+      {result ? (
+        <p className="text-xs text-green-800">
+          Merged {result.merged.reduce((s, l) => s + l.quantity, 0)} item(s) into your cart
+          {result.skipped.length > 0 && `, skipped ${result.skipped.length}`}. Ask Genie to preview and place the order.
+        </p>
+      ) : (
+        !merged &&
+        !conflicts && (
+          <Button size="sm" className="w-full" loading={busy === "merge"} disabled={!view || view.itemCount === 0} onClick={() => void merge()}>
+            <Users className="size-3.5" />
+            Merge group items
+          </Button>
+        )
+      )}
+      {error && <p className="text-xs text-red-600">{error}</p>}
+    </div>
   );
 }

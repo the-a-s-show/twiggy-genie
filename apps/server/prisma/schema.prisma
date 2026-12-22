@@ -37,6 +37,7 @@ model User {
   cartItems     CartItem[]
   confirmations OrderConfirmation[]
   orders        Order[]
+  groupOrders   GroupOrder[]
 }
 
 model Restaurant {
@@ -54,9 +55,10 @@ model Restaurant {
   /// "HH:MM" 24h local time
   closesAt    String
 
-  dishes    Dish[]
-  cartItems CartItem[]
-  orders    Order[]
+  dishes      Dish[]
+  cartItems   CartItem[]
+  orders      Order[]
+  groupOrders GroupOrder[]
 
   @@index([city])
 }
@@ -77,8 +79,9 @@ model Dish {
   prepTimeMin  Int
   isAvailable  Boolean @default(true)
 
-  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
-  cartItems  CartItem[]
+  restaurant      Restaurant       @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  cartItems       CartItem[]
+  groupOrderItems GroupOrderItem[]
 
   @@index([restaurantId])
 }
@@ -134,4 +137,39 @@ model Order {
   restaurant Restaurant @relation(fields: [restaurantId], references: [id])
 
   @@index([userId])
+}
+
+/// A shared link friends use to add dishes (no login) before the host merges
+/// them into their own cart. The cart and the order flow are unchanged: the
+/// host's normal guardrails, preview and confirmation still apply.
+model GroupOrder {
+  id           String   @id @default(cuid())
+  /// Short share code, e.g. "K7QH2M"
+  code         String   @unique
+  hostUserId   String
+  restaurantId String
+  /// "OPEN" | "MERGED"
+  status       String   @default("OPEN")
+  expiresAt    DateTime
+  createdAt    DateTime @default(now())
+
+  host       User             @relation(fields: [hostUserId], references: [id], onDelete: Cascade)
+  restaurant Restaurant       @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  items      GroupOrderItem[]
+
+  @@index([hostUserId])
+}
+
+model GroupOrderItem {
+  id           String   @id @default(cuid())
+  groupOrderId String
+  guestName    String
+  dishId       String
+  quantity     Int
+  createdAt    DateTime @default(now())
+
+  groupOrder GroupOrder @relation(fields: [groupOrderId], references: [id], onDelete: Cascade)
+  dish       Dish       @relation(fields: [dishId], references: [id], onDelete: Cascade)
+
+  @@index([groupOrderId])
 }

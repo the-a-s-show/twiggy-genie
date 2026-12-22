@@ -66,7 +66,14 @@ export type CommerceErrorCode =
   | "CONFIRMATION_EXPIRED"
   | "CONFIRMATION_USED"
   | "HIGH_VALUE_CONFIRMATION_REQUIRED"
-  | "ORDER_NOT_CANCELLABLE";
+  | "ORDER_NOT_CANCELLABLE"
+  // Group orders (src/core/group.ts)
+  | "GROUP_NOT_FOUND"
+  | "GROUP_EXPIRED"
+  | "GROUP_CLOSED"
+  | "GROUP_FORBIDDEN"
+  | "GROUP_FULL"
+  | "GROUP_EMPTY";
 
 export class CommerceError extends Error {
   readonly code: CommerceErrorCode;

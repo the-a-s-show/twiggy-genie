@@ -1,8 +1,9 @@
-import { ArrowUp, MessageSquarePlus, Sparkles, Square } from "lucide-react";
+import { ArrowUp, CloudSun, MessageSquarePlus, Mic, MicOff, Sparkles, Square, Volume2, VolumeX } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { ApiError } from "../lib/api";
+import { ApiError, api } from "../lib/api";
+import { canSpeak, getSpeechRecognition, speak, stopSpeaking, transcriptOf, type SpeechRecognitionLike } from "../lib/speech";
 import { streamSse } from "../lib/sse";
-import type { Cart, Order, ToolError } from "../lib/types";
+import type { Cart, Order, OrderContext, ToolError } from "../lib/types";
 import { Markdown } from "./Markdown";
 import { ToolTraceCard, type ToolTrace } from "./ToolTraceCard";
 import { Button, PanelHeader, cx } from "./ui";
@@ -19,6 +20,7 @@ interface Message {
 
 const QUICK_PROMPTS = [
   "Something spicy under ₹300 in 30 mins",
+  "Kuch spicy veg ₹300 ke andar, 30 min mein",
   "Order my usual",
   "Jain dinner for two under ₹600",
   "Best biryani near me",
@@ -27,6 +29,10 @@ const QUICK_PROMPTS = [
 ];
 
 const HISTORY_LIMIT = 20;
+
+/** Browser speech support, detected once (Chrome/Edge/Safari have recognition; most have synthesis). */
+const SpeechRecognition = getSpeechRecognition();
+const SPEECH_OUT = canSpeak();
 
 let seq = 0;
 const newId = () => `m${Date.now().toString(36)}${(seq++).toString(36)}`;
@@ -48,6 +54,16 @@ export function ChatPanel({
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
+  const [suggestion, setSuggestion] = useState<OrderContext | null>(null);
+  const suggestionAsked = useRef(false);
+  // Voice: mic input (auto-sends when speech ends) and spoken replies (off by default).
+  const [listening, setListening] = useState(false);
+  const [speakerOn, setSpeakerOn] = useState(false);
+  const speakerRef = useRef(false);
+  const recRef = useRef<SpeechRecognitionLike | null>(null);
+  const heardRef = useRef("");
+  const discardSpeechRef = useRef(false);
+  const sendRef = useRef<(text: string) => Promise<void>>(async () => {});
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -60,7 +76,22 @@ export function ChatPanel({
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(
+    () => () => {
+      abortRef.current?.abort();
+      discardSpeechRef.current = true;
+      recRef.current?.abort();
+      stopSpeaking();
+    },
+    [],
+  );
+
+  // One contextual hint (meal time + weather) for the empty chat. Best effort: no banner on failure.
+  useEffect(() => {
+    if (messages.length > 0 || suggestionAsked.current) return;
+    suggestionAsked.current = true;
+    api.suggestions().then(setSuggestion, () => {});
+  }, [messages.length]);
 
   /** Apply a change to the assistant message being streamed. */
   const patch = (id: string, fn: (m: Message) => Message) => setMessages((all) => all.map((m) => (m.id === id ? fn(m) : m)));
@@ -70,6 +101,9 @@ export function ChatPanel({
     if (!message || streaming) return;
     setInput("");
     setNotice(null);
+    stopSpeaking();
+    let reply = "";
+    let failed = false;
     stickToBottom.current = true;
 
     const history = messages
@@ -90,6 +124,7 @@ export function ChatPanel({
         const d = data as Record<string, any>;
         switch (event) {
           case "token":
+            reply += d.text;
             patch(botId, (m) => {
               const last = m.segments[m.segments.length - 1];
               const segments =
@@ -100,6 +135,7 @@ export function ChatPanel({
             });
             break;
           case "tool_call":
+            reply += "\n";
             patch(botId, (m) => ({
               ...m,
               segments: [...m.segments, { kind: "tool", trace: { id: d.id, name: d.name, args: d.args ?? {}, status: "running" } }],
@@ -122,10 +158,13 @@ export function ChatPanel({
             onOrderPlaced(d.orderId, d.order as Order);
             break;
           case "error":
+            failed = true;
             patch(botId, (m) => ({ ...m, status: "error", error: d.message }));
             break;
           case "done":
             patch(botId, (m) => (m.status === "streaming" ? { ...m, status: "done" } : m));
+            // Only the reply text is spoken; tool traces live in their own segments.
+            if (speakerRef.current && !failed && !abort.signal.aborted) speak(reply);
             break;
         }
       });
@@ -148,6 +187,64 @@ export function ChatPanel({
     }
   }
 
+  sendRef.current = send;
+
+  function toggleSpeaker() {
+    const next = !speakerOn;
+    setSpeakerOn(next);
+    speakerRef.current = next;
+    if (!next) stopSpeaking();
+  }
+
+  function stopStreaming() {
+    abortRef.current?.abort();
+    stopSpeaking();
+  }
+
+  function toggleMic() {
+    if (!SpeechRecognition || streaming) return;
+    if (recRef.current) {
+      recRef.current.stop(); // onend sends what was heard
+      return;
+    }
+    stopSpeaking(); // don't let Genie hear itself
+    const rec = new SpeechRecognition();
+    rec.lang = "en-IN"; // Indian English; copes with Hinglish too
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.maxAlternatives = 1;
+    heardRef.current = "";
+    discardSpeechRef.current = false;
+    rec.onresult = (e) => {
+      heardRef.current = transcriptOf(e);
+      setInput(heardRef.current);
+    };
+    rec.onerror = (e) => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        setNotice("Microphone access is blocked. Allow it in the browser's site settings to talk to Genie.");
+      } else if (e.error !== "no-speech" && e.error !== "aborted") {
+        setNotice(`Voice input stopped (${e.error}). You can still type.`);
+      }
+    };
+    rec.onend = () => {
+      recRef.current = null;
+      setListening(false);
+      const heard = heardRef.current.trim();
+      heardRef.current = "";
+      // Same path as typing: "yes" / "place it" still meets every confirmation gate.
+      if (heard && !discardSpeechRef.current) void sendRef.current(heard);
+    };
+    recRef.current = rec;
+    setNotice(null);
+    setListening(true);
+    try {
+      rec.start();
+    } catch {
+      recRef.current = null;
+      setListening(false);
+    }
+  }
+
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
     void send(input);
@@ -165,12 +262,35 @@ export function ChatPanel({
         icon={<Sparkles className="size-4" />}
         title="Genie"
         action={
-          messages.length > 0 && (
-            <Button variant="ghost" size="sm" onClick={() => setMessages([])} disabled={streaming}>
-              <MessageSquarePlus className="size-3.5" />
-              New chat
-            </Button>
-          )
+          <div className="flex items-center gap-1">
+            {SPEECH_OUT && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={toggleSpeaker}
+                aria-pressed={speakerOn}
+                aria-label={speakerOn ? "Stop reading replies aloud" : "Read replies aloud"}
+                title={speakerOn ? "Voice replies on" : "Voice replies off"}
+                className={cx(speakerOn && "bg-brand-50 text-brand-700 hover:bg-brand-100")}
+              >
+                {speakerOn ? <Volume2 className="size-3.5" /> : <VolumeX className="size-3.5" />}
+              </Button>
+            )}
+            {messages.length > 0 && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  stopSpeaking();
+                  setMessages([]);
+                }}
+                disabled={streaming}
+              >
+                <MessageSquarePlus className="size-3.5" />
+                New chat
+              </Button>
+            )}
+          </div>
         }
       />
 
@@ -190,6 +310,18 @@ export function ChatPanel({
             </div>
             <h3 className="text-lg font-semibold text-stone-900">What are you craving?</h3>
             <p className="mt-1 text-sm text-stone-500">Ask in plain words. Genie checks your diet and allergens, and always shows the total before ordering.</p>
+            {suggestion && (
+              <button
+                type="button"
+                onClick={() => void send(suggestion.suggestedPrompt)}
+                disabled={streaming}
+                title={suggestion.weatherSummary ? `Weather: ${suggestion.weatherSummary}` : undefined}
+                className="mt-5 inline-flex items-center gap-2 rounded-full bg-amber-50 px-3.5 py-1.5 text-sm text-amber-900 ring-1 ring-amber-200 transition-colors hover:bg-amber-100 disabled:opacity-50"
+              >
+                <CloudSun className="size-4 shrink-0 text-amber-600" aria-hidden />
+                {suggestion.label}
+              </button>
+            )}
           </div>
         )}
 
@@ -248,12 +380,27 @@ export function ChatPanel({
             onKeyDown={onKey}
             rows={1}
             maxLength={4000}
-            placeholder="Ask Genie… e.g. “paneer biryani under ₹350”"
+            placeholder={listening ? "Listening… speak now" : "Ask Genie… e.g. “paneer biryani under ₹350”"}
             className="max-h-32 min-h-10 flex-1 resize-none rounded-xl border border-stone-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-200 field-sizing-content"
             aria-label="Message Genie"
           />
+          {SpeechRecognition && (
+            <Button
+              type="button"
+              variant={listening ? "primary" : "secondary"}
+              onClick={toggleMic}
+              disabled={streaming}
+              aria-pressed={listening}
+              aria-label={listening ? "Stop listening" : "Speak to Genie"}
+              title={listening ? "Listening… click to stop" : "Speak (English or Hinglish)"}
+              className={cx("relative size-10 !p-0", listening && "!bg-red-500 hover:!bg-red-600")}
+            >
+              {listening && <span className="absolute inset-0 animate-ping rounded-lg bg-red-400 opacity-60" aria-hidden />}
+              {listening ? <MicOff className="relative size-4" /> : <Mic className="size-4" />}
+            </Button>
+          )}
           {streaming ? (
-            <Button type="button" variant="secondary" onClick={() => abortRef.current?.abort()} aria-label="Stop" className="size-10 !p-0">
+            <Button type="button" variant="secondary" onClick={stopStreaming} aria-label="Stop" className="size-10 !p-0">
               <Square className="size-4 fill-current" />
             </Button>
           ) : (

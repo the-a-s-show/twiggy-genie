@@ -41,6 +41,37 @@ describe("isOpenEndedRequest", () => {
   });
 });
 
+describe("Hinglish", () => {
+  it("accepts Hinglish confirmations", () => {
+    for (const m of ["theek hai", "Thik hai, order kar do", "chalega", "haan kar do", "pakka", "bilkul", "sahi hai, place it"]) {
+      assert.equal(isExplicitConfirmation(m), true, m);
+    }
+  });
+  it("treats Hinglish negations and edits as not confirming", () => {
+    for (const m of ["nahi", "haan par ruko", "mat karo order", "theek hai, but badal do paneer", "rehne do", "ruk jao", "nahi chalega"]) {
+      assert.equal(isExplicitConfirmation(m), false, m);
+    }
+  });
+  it("needs the amount for high-value orders in Hinglish too", () => {
+    assert.equal(confirmsHighValueAmount("haan, 2610 confirm hai", 2610), true);
+    assert.equal(confirmsHighValueAmount("haan, ₹2,610 pakka", 2610), true);
+    assert.equal(confirmsHighValueAmount("haan, total theek hai", 2610), true);
+    assert.equal(confirmsHighValueAmount("haan, order kar do", 2610), false);
+    assert.equal(confirmsHighValueAmount("haan, 2000 confirm hai", 2610), false);
+    assert.equal(confirmsHighValueAmount("2610 nahi, ruko", 2610), false);
+  });
+  it("flags Hinglish open-ended requests", () => {
+    for (const m of ["kuch bhi", "Bhook lagi hai yaar", "kuch accha order kar do", "kuch tasty", "mujhe kuch khana hai"]) {
+      assert.equal(isOpenEndedRequest(m), true, m);
+    }
+  });
+  it("lets specific Hinglish requests through", () => {
+    for (const m of ["Kuch spicy veg ₹300 ke andar, 30 min mein", "bhook lagi hai, biryani chahiye", "kuch accha paneer dikhao"]) {
+      assert.equal(isOpenEndedRequest(m), false, m);
+    }
+  });
+});
+
 describe("TOOL_DECLARATIONS", () => {
   it("declares exactly the 8 MCP tools with Gemini-safe schemas", () => {
     assert.deepEqual(TOOL_DECLARATIONS.map((t) => t.name), [
