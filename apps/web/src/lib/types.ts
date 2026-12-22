@@ -42,7 +42,7 @@ export function matchSupportedCity(value: string | null | undefined, cities: rea
   return alias && cities.includes(alias) ? alias : null;
 }
 
-export const COMMON_ALLERGENS = ["peanut", "dairy", "gluten", "nuts", "shellfish", "soy", "egg"];
+export const COMMON_ALLERGENS = ["peanut", "tree nut", "dairy", "gluten", "soy", "egg", "shellfish"];
 
 export interface User {
   id: string;

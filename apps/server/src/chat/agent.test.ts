@@ -96,21 +96,21 @@ describe("toContents", () => {
 describe("toSingleQuestion", () => {
   const q = (t: string) => (t.match(/\?/g) ?? []).length;
 
-  it("drops a short lead-in question and keeps the one with the options (INT-27)", () => {
+  it("drops a short lead-in question and keeps the one with the options", () => {
     const out = toSingleQuestion(
-      "Hungry for something special? Would you like to go for some authentic Biryani from Shah Ghouse, Chinese from Tangra House, or perhaps some refreshing treats from Meetha Studio?",
+      "Hungry for something special? Would you like to go for some authentic Biryani from Royal Corner 4, Chinese from Royal Point 3, or perhaps some refreshing treats from Dosa Junction 7?",
     );
     assert.equal(q(out), 1);
     assert.match(out, /^Would you like to go for some authentic Biryani/);
-    assert.match(out, /Meetha Studio\?$/);
+    assert.match(out, /Dosa Junction 7\?$/);
   });
 
-  it("keeps the options when the question comes first (INT-25)", () => {
+  it("keeps the options when the question comes first", () => {
     const out = toSingleQuestion(
-      "What would you like to have for breakfast? I can suggest South Indian dishes from **Saravana Upahar**, or perhaps something from **Machli Lunch Home**?",
+      "What would you like to have for breakfast? I can suggest South Indian dishes from **Chaat Hub 1**, or perhaps something from **Spice Kitchen 15**?",
     );
     assert.equal(q(out), 1);
-    assert.match(out, /^I can suggest South Indian dishes from \*\*Saravana Upahar\*\*/);
+    assert.match(out, /^I can suggest South Indian dishes from \*\*Chaat Hub 1\*\*/);
   });
 
   it("turns a longer earlier question into a statement", () => {

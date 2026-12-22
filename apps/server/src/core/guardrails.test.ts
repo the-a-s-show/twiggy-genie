@@ -47,6 +47,10 @@ describe("findAllergenConflicts", () => {
     assert.deepEqual(findAllergenConflicts(["dairy"], ["milk", "soy"]), ["milk"]);
     assert.deepEqual(findAllergenConflicts(["gluten"], ["wheat"]), ["wheat"]);
     assert.deepEqual(findAllergenConflicts(["nuts"], ["cashew", "peanut"]), ["cashew", "peanut"]);
+    // Dataset spelling "tree_nut" against the profile's "tree nut", "nuts" or "tree_nut".
+    assert.deepEqual(findAllergenConflicts(["tree nut"], ["tree_nut", "dairy"]), ["tree_nut"]);
+    assert.deepEqual(findAllergenConflicts(["nuts"], ["tree_nut"]), ["tree_nut"]);
+    assert.deepEqual(findAllergenConflicts(["tree_nut"], ["almond"]), ["almond"]);
   });
   it("returns [] when nothing overlaps or lists are empty", () => {
     assert.deepEqual(findAllergenConflicts(["shellfish"], ["dairy"]), []);
@@ -122,7 +126,9 @@ describe("normalizers", () => {
   });
   it("normalizes spice levels", () => {
     assert.equal(normalizeSpiceLevel(0), "none");
-    assert.equal(normalizeSpiceLevel("2"), "medium");
+    assert.equal(normalizeSpiceLevel("2"), "mild");
+    assert.equal(normalizeSpiceLevel(3), "medium");
+    assert.equal(normalizeSpiceLevel(5), "spicy");
     assert.equal(normalizeSpiceLevel("Extra Hot"), "spicy");
     assert.equal(normalizeSpiceLevel("not spicy"), "none");
     assert.equal(normalizeSpiceLevel("🌶🌶"), "medium");

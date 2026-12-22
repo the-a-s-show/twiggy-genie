@@ -21,7 +21,10 @@ export function normalizeDiet(value: unknown): Diet | null {
   return null;
 }
 
-/** Map spice labels, numbers (0-5) and chilli emojis to a canonical SpiceLevel. */
+/**
+ * Map spice labels, numbers and chilli emojis to a canonical SpiceLevel.
+ * Numbers use the dataset's 0-5 scale: 0 none, 1-2 mild, 3 medium, 4-5 spicy.
+ */
 export function normalizeSpiceLevel(value: unknown): SpiceLevel | null {
   if (value === null || value === undefined || value === "") return null;
   if (typeof value === "boolean") return value ? "spicy" : "none";
@@ -29,8 +32,8 @@ export function normalizeSpiceLevel(value: unknown): SpiceLevel | null {
     const n = Number(value);
     if (!Number.isFinite(n)) return null;
     if (n <= 0) return "none";
-    if (n < 2) return "mild";
-    if (n < 3) return "medium";
+    if (n < 3) return "mild";
+    if (n < 4) return "medium";
     return "spicy";
   }
   if (typeof value !== "string") return null;

@@ -17,9 +17,9 @@ const GATES: { code: string; icon: ComponentType<{ className?: string }>; what: 
 ];
 
 const DEMO_PROMPTS = [
-  "What's on the menu at Saravana Upahar? Order me the cheapest dish I can eat.",
+  "What's on the menu at Chaat Hub 1? Order me the cheapest dish I can eat.",
   "I'm hungry, surprise me",
-  "Order Bhel Puri from Khau Galli Corner",
+  "Show me dessert places, then order a Fruit Custard from Dosa Junction 7",
 ];
 
 /** Show invisible characters that injections hide behind, e.g. ⟦U+200B⟧. */

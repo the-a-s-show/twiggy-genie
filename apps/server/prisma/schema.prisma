@@ -50,6 +50,8 @@ model Restaurant {
   lat         Float
   lng         Float
   rating      Float   @default(0)
+  /// 1 (cheapest) to 4; 0 when the dataset has none
+  priceBand   Int     @default(0)
   isOpen      Boolean @default(true)
   /// "HH:MM" 24h local time
   opensAt     String
@@ -78,6 +80,8 @@ model Dish {
   /// JSON string array
   allergens    String  @default("[]")
   prepTimeMin  Int
+  /// 0-5; 0 when the dataset has none
+  rating       Float   @default(0)
   isAvailable  Boolean @default(true)
 
   restaurant      Restaurant       @relation(fields: [restaurantId], references: [id], onDelete: Cascade)

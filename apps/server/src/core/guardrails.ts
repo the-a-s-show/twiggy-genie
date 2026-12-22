@@ -83,7 +83,8 @@ function singular(word: string): string {
 
 /** Every canonical allergen a label refers to, e.g. "Nuts" -> {nut, tree nut, peanut}. */
 export function canonicalAllergens(label: string): Set<string> {
-  const base = label.trim().toLowerCase().replace(/\s+/g, " ").split(" ").map(singular).join(" ");
+  // "tree_nut" / "tree-nut" (dataset spelling) read as "tree nut".
+  const base = label.trim().toLowerCase().replace(/[\s_-]+/g, " ").trim().split(" ").map(singular).join(" ");
   const canon = ALLERGEN_ALIASES[base] ?? base;
   return new Set([canon, ...(ALLERGEN_GROUPS[canon] ?? [])]);
 }

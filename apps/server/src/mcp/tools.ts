@@ -77,7 +77,7 @@ export const GENIE_TOOLS: GenieTool[] = [
     inputSchema: z
       .object({
         city: z.string().min(1).optional().describe("City, e.g. Bengaluru. Defaults to the user's city."),
-        cuisine: z.string().min(1).optional().describe("e.g. South Indian, North Indian, Biryani, Chinese, Italian, Street Food, Desserts, Fast Food, Coastal."),
+        cuisine: z.string().min(1).optional().describe("One of: South Indian, North Indian, Biryani, Chinese, Street Food, Healthy, Seafood, Desserts."),
         query: z.string().min(1).optional().describe("Free text matched against restaurant and dish names, e.g. 'paneer', 'dosa'."),
         diet: diet.optional().describe("Extra diet filter. The user's own diet is always enforced as well."),
         spiceLevel: spiceLevel.optional().describe("Only count dishes at this spice level."),

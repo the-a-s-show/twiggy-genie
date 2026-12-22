@@ -243,7 +243,7 @@ function classify(m: Map<string, unknown>, groupKey: string): Kind {
   const looksLikeRestaurant =
     pick(m, "cuisine", "cuisines", "cuisinetype") !== undefined ||
     pick(m, "lat", "latitude") !== undefined ||
-    pick(m, "opensat", "opentime", "hours", "openinghours", "timings") !== undefined;
+    pick(m, "opensat", "opentime", "hours", "openhours", "openinghours", "timings") !== undefined;
   if (looksLikeRestaurant && pick(m, "name", "restaurantname", "title") !== undefined) return "restaurant";
   if (hasPrice) return "dish";
   const g = groupKey.toLowerCase();
@@ -265,6 +265,7 @@ interface RestaurantRow {
   lat: number;
   lng: number;
   rating: number;
+  priceBand: number;
   isOpen: boolean;
   opensAt: string;
   closesAt: string;
@@ -280,6 +281,7 @@ interface DishRow {
   spiceLevel: SpiceLevel;
   allergens: string;
   prepTimeMin: number;
+  rating: number;
   isAvailable: boolean;
 }
 
@@ -329,7 +331,7 @@ function toRestaurant(m: Map<string, unknown>, seenIds: Set<string>): Restaurant
   const openFlag = bool(pick(m, "isopen", "open", "opennow", "status", "accepting", "acceptingorders"));
   const isOpen = openFlag ?? (closedFlag === undefined ? true : !closedFlag);
 
-  const hours = parseHours(pick(m, "hours", "openinghours", "timings", "timing", "businesshours"));
+  const hours = parseHours(pick(m, "hours", "openhours", "openinghours", "timings", "timing", "businesshours"));
   const opensAt = parseTime(pick(m, "opensat", "opentime", "openingtime", "opens", "openfrom")) ?? hours?.[0] ?? "00:00";
   const closesAt = parseTime(pick(m, "closesat", "closetime", "closingtime", "closes", "opentill")) ?? hours?.[1] ?? "23:59";
 
@@ -353,6 +355,7 @@ function toRestaurant(m: Map<string, unknown>, seenIds: Set<string>): Restaurant
     lat,
     lng,
     rating: rating === undefined ? 0 : Math.max(0, Math.min(5, rating)),
+    priceBand: Math.max(0, Math.min(4, Math.round(num(pick(m, "priceband", "pricelevel", "pricerange", "costband")) ?? 0))),
     isOpen,
     opensAt,
     closesAt,
@@ -363,9 +366,12 @@ function toRestaurant(m: Map<string, unknown>, seenIds: Set<string>): Restaurant
 function dishDiet(m: Map<string, unknown>, name: string): Diet {
   const label = pick(m, "diet", "diettype", "dietary", "dietarytype", "vegnonveg", "foodtype", "type", "vegtype", "classification");
   const fromLabel = normalizeDiet(typeof label === "boolean" ? undefined : label);
+  const jainFlag = bool(pick(m, "isjain", "jain", "jainfriendly"));
+  // e.g. {"veg_type": "veg", "jain_friendly": true}: a vegetarian dish that is also Jain.
+  if (fromLabel === "veg" && jainFlag === true) return "jain";
   if (fromLabel) return fromLabel;
 
-  if (bool(pick(m, "isjain", "jain", "jainfriendly")) === true) return "jain";
+  if (jainFlag === true) return "jain";
   if (bool(pick(m, "isnonveg", "nonveg", "isnonvegetarian")) === true) return "nonveg";
   if (bool(pick(m, "containsegg", "hasegg", "egg", "iseggetarian", "eggetarian")) === true) return "eggetarian";
   const vegFlag = bool(pick(m, "isveg", "veg", "vegetarian", "isvegetarian"));
@@ -418,6 +424,7 @@ function toDish(p: PendingDish, restaurantId: string, seenIds: Set<string>, idPr
     spiceLevel: spice ?? "none",
     allergens: stringifyStringArray(normalizeAllergens(pick(m, "allergens", "allergen", "allergeninfo", "allergeninformation", "contains"))),
     prepTimeMin: prep !== undefined && prep > 0 ? Math.round(prep) : 20,
+    rating: Math.max(0, Math.min(5, num(pick(m, "rating", "avgrating", "stars")) ?? 0)),
     isAvailable: available ?? (outOfStock === undefined ? true : !outOfStock),
   };
 }
