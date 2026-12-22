@@ -19,7 +19,11 @@ type Tab = "chat" | "cart" | "orders";
 /** Status changes that get a card in the chat (PLACED is already the chat's own reply). */
 const MILESTONE_STATUSES = new Set<OrderStatus>(["ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"]);
 
-/** The restaurant ordered from most often recently (ties: the most recent), for "Reorder usual". */
+/**
+ * The restaurant ordered from most often recently (ties: the most recent), for "Reorder usual".
+ * Keep in step with usualOrder() in apps/server/src/chat/agent.ts, which tells Genie the same
+ * restaurant and its last order from the same last 10 orders.
+ */
 function usualRestaurant(orders: Order[]): string | null {
   const counts = new Map<string, number>();
   for (const o of orders) if (o.status !== "CANCELLED") counts.set(o.restaurant.name, (counts.get(o.restaurant.name) ?? 0) + 1);

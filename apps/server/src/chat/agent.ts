@@ -303,6 +303,40 @@ function describeOrders(orders: OrderView[]): string {
     .join("\n");
 }
 
+/** How many recent orders "the usual" is worked out from: the same 10 the web app's "Reorder usual" chip uses. */
+export const USUAL_ORDER_WINDOW = 10;
+
+/**
+ * The usual restaurant: the one ordered from most often among recent orders
+ * (newest first), cancelled orders not counted, ties going to the most recent.
+ * This is the rule the web app's "Reorder usual" chip uses, so Genie and the
+ * chip name the same restaurant. Returns that restaurant's latest non-cancelled
+ * order, whose items are what "reorder my usual" means.
+ */
+export function usualOrder(orders: OrderView[]): { order: OrderView; count: number } | null {
+  const counts = new Map<string, number>();
+  for (const o of orders) if (o.status !== "CANCELLED") counts.set(o.restaurant.id, (counts.get(o.restaurant.id) ?? 0) + 1);
+  let best: OrderView | null = null;
+  for (const o of orders) {
+    const n = counts.get(o.restaurant.id);
+    if (o.status !== "CANCELLED" && n && (best === null || n > counts.get(best.restaurant.id)!)) best = o;
+  }
+  return best ? { order: best, count: counts.get(best.restaurant.id)! } : null;
+}
+
+function describeUsual(orders: OrderView[]): string {
+  const usual = usualOrder(orders);
+  if (!usual) return "None yet.";
+  const { order, count } = usual;
+  const items = order.items.map((i) => `${i.quantity} x ${i.name} (dishId ${i.dishId})`).join(", ");
+  return (
+    `${order.restaurant.name} (restaurantId ${order.restaurant.id}), ${count} of the last ${orders.length} orders. ` +
+    `Last order there (${order.createdAt.slice(0, 10)}): ${items}; total ${formatInr(order.totalAmount)}.\n` +
+    `"My usual" or "reorder my usual" means these items from this restaurant: add them with add_to_cart, then preview_order and wait for the user to confirm. ` +
+    `If a dish is no longer available or now conflicts with their diet or allergens, the tools will say so: tell the user and offer alternatives.`
+  );
+}
+
 async function pendingConfirmation(userId: string) {
   return prisma.orderConfirmation.findFirst({
     where: { userId, used: false, expiresAt: { gt: new Date() } },
@@ -311,13 +345,14 @@ async function pendingConfirmation(userId: string) {
 }
 
 export async function buildSystemPrompt(user: ChatUser): Promise<string> {
-  const [{ orders }, cart, pending, context] = await Promise.all([
-    listOrders(user, { limit: 3 }),
+  const [{ orders: recent }, cart, pending, context] = await Promise.all([
+    listOrders(user, { limit: USUAL_ORDER_WINDOW }),
     viewCart(user),
     pendingConfirmation(user.id),
     getOrderContext(user.city, user.lat, user.lng),
   ]);
   const hv = formatInr(HIGH_VALUE_THRESHOLD);
+  const orders = recent.slice(0, 3);
 
   const cartText =
     cart.items.length === 0
@@ -350,6 +385,9 @@ Use this only to make suggestions feel timely (e.g. chai and pakoras on a rainy 
 ## Last 3 orders (preference memory)
 ${describeOrders(orders)}
 When it fits, offer the usual, e.g. "Your usual from <restaurant>?", but never reorder without the normal preview and confirmation.
+
+## Usual restaurant
+${describeUsual(recent)}
 
 ## Current cart (server-side; call view_cart for the latest)
 ${cartText}
