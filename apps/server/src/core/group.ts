@@ -227,7 +227,9 @@ export const AddGroupItemArgs = z.object({
     .transform((v) => cleanUntrustedText(v, 40))
     .refine((v) => v.length > 0, "Enter your name"),
   dishId: z.string().trim().min(1),
-  quantity: z.coerce.number().int().min(1).max(MAX_QUANTITY_PER_ITEM).default(1),
+  // No .max() here: addGroupItem checks the per-dish total and answers
+  // QUANTITY_LIMIT with the limit, rather than a bare validation error.
+  quantity: z.coerce.number().int().min(1).default(1),
 });
 
 export async function addGroupItem(code: unknown, rawArgs: unknown) {
