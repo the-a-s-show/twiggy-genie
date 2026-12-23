@@ -18,9 +18,10 @@
 import express, { Router } from "express";
 import { z } from "zod";
 import { runChat, type ChatEvent, type ChatModel } from "../chat/agent.js";
-import { createFallbackModel, createGroqModel } from "../chat/groq.js";
+import { createFallbackModel, createFallbackTranscriber, createGroqModel, createGroqTranscriber } from "../chat/groq.js";
 import { createGeminiModel, createGeminiTranscriber, GeminiStallError, LlmUnavailableError, type Transcriber } from "../chat/gemini.js";
 import { env } from "../lib/env.js";
+import { prisma } from "../lib/prisma.js";
 import { startSse } from "../lib/sse.js";
 import { chatLimiter } from "../middleware/limits.js";
 import { authedUser, requireAuth } from "../middleware/requireAuth.js";
@@ -85,12 +86,31 @@ export function describeChatError(err: unknown): { error: string; message: strin
   return { error: "LLM_ERROR", message: "The assistant ran into a problem. Please try again." };
 }
 
-let geminiTranscriber: Transcriber | null = null;
+let transcriber: Transcriber | null = null;
+/** Gemini first, then Groq Whisper; either one alone when only its key is set. */
 export const defaultTranscriberProvider = (): Transcriber | null => {
-  if (!env.GEMINI_API_KEY) return null;
-  geminiTranscriber ??= createGeminiTranscriber(env.GEMINI_API_KEY, [env.GEMINI_MODEL, ...env.GEMINI_FALLBACK_MODELS]);
-  return geminiTranscriber;
+  if (transcriber) return transcriber;
+  const list: Transcriber[] = [];
+  if (env.GEMINI_API_KEY) {
+    list.push(createGeminiTranscriber(env.GEMINI_API_KEY, [env.GEMINI_MODEL, ...env.GEMINI_FALLBACK_MODELS], { tryRestingModels: !env.GROQ_API_KEY }));
+  }
+  if (env.GROQ_API_KEY) {
+    list.push(createGroqTranscriber(env.GROQ_API_KEY, env.GROQ_TRANSCRIBE_MODEL, { vocabulary: restaurantNameWords }));
+  }
+  if (list.length === 0) return null;
+  transcriber = createFallbackTranscriber(list);
+  return transcriber;
 };
+
+/** The words in restaurant names ("Chaat", "Darbar", "Tiffin"...), without their numbers. */
+async function restaurantNameWords(): Promise<string[]> {
+  const rows = await prisma.restaurant.findMany({ select: { name: true } });
+  const counts = new Map<string, number>();
+  for (const { name } of rows) {
+    for (const w of name.split(/[^\p{L}]+/u)) if (w.length >= 3) counts.set(w, (counts.get(w) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([w]) => w);
+}
 
 /** Recorded clips the browser sends (MediaRecorder: webm/ogg/mp4; tests: wav). */
 const AUDIO_TYPES = /^audio\/(webm|ogg|mp4|mpeg|wav|x-wav|aac|flac)$/;
@@ -123,7 +143,7 @@ export function createChatRouter(getModel: ModelProvider = defaultModelProvider,
       }
       const transcriber = getTranscriber();
       if (!transcriber) {
-        res.status(503).json({ error: "LLM_NOT_CONFIGURED", message: "Voice input needs GEMINI_API_KEY on the server." });
+        res.status(503).json({ error: "LLM_NOT_CONFIGURED", message: "Voice input needs GEMINI_API_KEY or GROQ_API_KEY on the server." });
         return;
       }
       const abort = new AbortController();

@@ -193,6 +193,46 @@ function tokenize(query: string | undefined): string[] {
   ];
 }
 
+/** Edit distance between two short words (insert, delete, substitute). */
+export function editDistance(a: string, b: string): number {
+  const prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let diag = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const up = prev[j];
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
+      diag = up;
+    }
+  }
+  return prev[b.length];
+}
+
+/** Close enough to be the same word misheard or misspelt ("chart" ~ "chaat", "tabar" ~ "darbar"). */
+function similarWord(t: string, w: string): boolean {
+  if (t === w) return true;
+  const len = Math.max(t.length, w.length);
+  if (Math.min(t.length, w.length) < 4 || /\d/.test(t)) return false;
+  return editDistance(t, w) <= (len >= 6 ? 2 : 1);
+}
+
+/**
+ * How strongly the query names this restaurant: voice transcripts mishear
+ * names ("Chart Tabar 34" for "Chaat Darbar 34"), and plain word matching
+ * also ranks a named restaurant below others that merely serve the dish.
+ * Its number plus one similar name word, or two similar name words, wins.
+ * The number alone does not ("10 paneer biryanis" is not restaurant 10).
+ */
+export function restaurantNameBonus(tokens: string[], name: string): number {
+  const words = name.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const number = words.find((w) => /^\d+$/.test(w));
+  const nameWords = words.filter((w) => !/^\d+$/.test(w) && w.length >= 3);
+  const similar = nameWords.filter((w) => tokens.some((t) => similarWord(t, w))).length;
+  if (number && tokens.includes(number) && similar >= 1) return 10;
+  if (similar >= 2) return 5;
+  return 0;
+}
+
 /** Number of tokens found in the haystack. */
 function matchScore(tokens: string[], ...haystack: string[]): number {
   if (tokens.length === 0) return 0;
@@ -286,7 +326,7 @@ export async function searchRestaurants(user: CommerceUser, rawArgs: unknown) {
       const scored = compatible
         .map((d) => ({ d, s: matchScore(tokens, d.name, d.description) }))
         .sort((a, b) => b.s - a.s || a.d.price - b.d.price);
-      score = Math.max(restaurantScore, scored[0]?.s ?? 0);
+      score = Math.max(restaurantScore, scored[0]?.s ?? 0) + restaurantNameBonus(tokens, r.name);
       if (score === 0) continue;
       const matching = scored.filter((x) => x.s > 0).map((x) => x.d);
       topDishes = matching.length ? matching : compatible;

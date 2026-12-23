@@ -47,7 +47,7 @@ Put settings in your shell or in a root `.env` file next to
 `docker-compose.yml`. `JWT_SECRET` is required. Compose passes these through:
 
 - `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODELS`
-- `GROQ_API_KEY`, `GROQ_MODEL` (optional second provider)
+- `GROQ_API_KEY`, `GROQ_MODEL`, `GROQ_TRANSCRIBE_MODEL` (optional second provider)
 - `CORS_ORIGIN`
 - The `RATE_LIMIT_*` settings and `AUDIT_LOG` (see [Security](#security))
 
@@ -303,8 +303,9 @@ the same tools, gates and guardrails. A turn can start on Gemini and finish on
 Groq; once it has moved to Groq it stays there until the turn ends (Gemini 3
 rejects tool calls without its own thought signatures), and the next message
 starts on Gemini again. With only `GROQ_API_KEY` set, Groq answers every step.
-The `done` event's `model` then reads `groq:<model>`. Voice transcription stays
-on Gemini.
+The `done` event's `model` then reads `groq:<model>`. Voice transcription
+(`/api/transcribe`) falls back the same way, to Groq Whisper
+(`GROQ_TRANSCRIBE_MODEL`, default `whisper-large-v3-turbo`).
 
 When Groq asks for a short wait (up to 20 s) the step waits and retries, up to
 twice. Groq's free tier allows about 8,000 tokens a minute for this model and a

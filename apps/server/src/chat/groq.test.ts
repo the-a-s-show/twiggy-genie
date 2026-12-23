@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ChatModel } from "./agent.js";
 import { LlmUnavailableError } from "./gemini.js";
-import { createFallbackModel, createGroqModel, groqRetryAfterSec, toOpenAIMessages } from "./groq.js";
+import { createFallbackModel, createFallbackTranscriber, createGroqModel, createGroqTranscriber, groqRetryAfterSec, toOpenAIMessages, whisperPrompt } from "./groq.js";
 
 const sse = (events: unknown[]) =>
   new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("") + "data: [DONE]\n\n", {
@@ -162,5 +162,61 @@ describe("createGeminiModel with tryRestingModels: false", () => {
     assert.equal(calls, 2);
     await assert.rejects(gemini.step(stepArgs()), (err: unknown) => err instanceof LlmUnavailableError && err.reason === "quota");
     assert.equal(calls, 2); // not tried again while resting
+  });
+});
+
+describe("createGroqTranscriber", () => {
+  it("posts the clip to Whisper as multipart form data and returns the text", async () => {
+    let form: FormData | undefined;
+    let url = "";
+    const fetchStub = (async (u: string, init: RequestInit) => {
+      url = u;
+      form = init.body as FormData;
+      return new Response(JSON.stringify({ text: " Order 2 idli sambar. " }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const text = await createGroqTranscriber("k", "whisper-large-v3-turbo", { fetch: fetchStub }).transcribe(Buffer.from("RIFFxxxx"), "audio/wav");
+    assert.equal(text, "Order 2 idli sambar.");
+    assert.match(url, /\/audio\/transcriptions$/);
+    assert.equal(form?.get("model"), "whisper-large-v3-turbo");
+    const file = form?.get("file") as File;
+    assert.equal(file.name, "clip.wav");
+    assert.equal(file.type, "audio/wav");
+  });
+  it("reports 429 as unavailable (quota)", async () => {
+    const fetchStub = (async () => new Response("limit", { status: 429, headers: { "retry-after": "30" } })) as unknown as typeof fetch;
+    await assert.rejects(createGroqTranscriber("k", "m", { fetch: fetchStub }).transcribe(Buffer.from("x"), "audio/webm"), LlmUnavailableError);
+  });
+});
+
+describe("createFallbackTranscriber", () => {
+  const down = { transcribe: async () => { throw new LlmUnavailableError("quota", 60, new Error("429")); } };
+  const works = (t: string) => ({ transcribe: async () => t });
+  it("uses Groq when Gemini is out of quota", async () => {
+    assert.equal(await createFallbackTranscriber([down, works("hello")]).transcribe(Buffer.from("x"), "audio/webm"), "hello");
+  });
+  it("does not fall back on other errors", async () => {
+    const broken = { transcribe: async () => { throw new Error("bad audio"); } };
+    await assert.rejects(createFallbackTranscriber([broken, works("hello")]).transcribe(Buffer.from("x"), "audio/webm"), /bad audio/);
+  });
+});
+
+describe("Whisper vocabulary", () => {
+  it("puts restaurant-name words before the style example, once each", () => {
+    const p = whisperPrompt(["Chaat", "Darbar", "Chaat", "Tiffin"]);
+    assert.match(p, /^Restaurants: Chaat, Darbar, Tiffin\. /);
+    assert.equal(whisperPrompt([]).startsWith("Restaurants"), false);
+  });
+  it("loads the vocabulary once and sends it as the prompt", async () => {
+    let loads = 0;
+    const prompts: unknown[] = [];
+    const fetchStub = (async (_u: string, init: RequestInit) => {
+      prompts.push((init.body as FormData).get("prompt"));
+      return new Response(JSON.stringify({ text: "ok" }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const t = createGroqTranscriber("k", "m", { fetch: fetchStub, vocabulary: async () => (loads++, ["Chaat", "Darbar"]) });
+    await t.transcribe(Buffer.from("x"), "audio/webm");
+    await t.transcribe(Buffer.from("x"), "audio/webm");
+    assert.equal(loads, 1);
+    assert.match(String(prompts[1]), /^Restaurants: Chaat, Darbar\./);
   });
 });

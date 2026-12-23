@@ -39,6 +39,8 @@ const EnvSchema = z.object({
     .optional()
     .transform((v) => (v && v.trim() ? v.trim() : undefined)),
   GROQ_MODEL: z.string().min(1).default("openai/gpt-oss-120b"),
+  /** Speech-to-text fallback for voice input when Gemini can't transcribe. */
+  GROQ_TRANSCRIBE_MODEL: z.string().min(1).default("whisper-large-v3-turbo"),
   /** A model call that sends nothing for this long is cancelled and the next model is tried. */
   GEMINI_STALL_TIMEOUT_SEC: z.coerce.number().positive().max(600).default(45),
 

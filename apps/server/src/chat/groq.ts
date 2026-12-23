@@ -10,7 +10,7 @@
  */
 import type { Content, Part } from "@google/genai";
 import type { ChatModel, ModelCall, ModelStep, ToolDeclaration } from "./agent.js";
-import { GeminiStallError, LlmUnavailableError, type UnavailableReason } from "./gemini.js";
+import { GeminiStallError, LlmUnavailableError, type Transcriber, type UnavailableReason } from "./gemini.js";
 
 export const GROQ_BASE_URL = "https://api.groq.com/openai/v1";
 
@@ -291,6 +291,88 @@ export function createFallbackModel(providers: ChatModel[]): ChatModel {
           return out;
         } catch (err) {
           if (emitted || args.signal?.aborted || !(err instanceof LlmUnavailableError || err instanceof GeminiStallError)) throw err;
+          lastErr = err;
+        }
+      }
+      throw lastErr;
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Speech to text: Groq Whisper, as a fallback for Gemini transcription
+// ---------------------------------------------------------------------------
+
+/**
+ * Whisper takes a short "prompt" as a style example rather than instructions:
+ * this one nudges Hinglish towards Latin script, digits and rupee amounts, as
+ * the Gemini transcriber is asked to write them.
+ */
+const WHISPER_PROMPT = "Order 2 paneer biryani under ₹400. Mujhe ek masala dosa chahiye, budget ₹300. Yes, place it.";
+
+const EXTENSIONS: Record<string, string> = {
+  "audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "m4a", "audio/mpeg": "mp3",
+  "audio/wav": "wav", "audio/x-wav": "wav", "audio/aac": "m4a", "audio/flac": "flac",
+};
+
+/** Whisper's prompt: the catalog's restaurant-name words as vocabulary, then the style example. */
+export function whisperPrompt(vocabulary: string[]): string {
+  const words = [...new Set(vocabulary)].slice(0, 60);
+  return words.length ? `Restaurants: ${words.join(", ")}. ${WHISPER_PROMPT}` : WHISPER_PROMPT;
+}
+
+export interface GroqTranscriberOptions extends Pick<GroqModelOptions, "baseUrl" | "fetch"> {
+  /**
+   * Words to spell correctly, such as restaurant names ("Chaat", "Darbar"),
+   * which Whisper otherwise mishears ("Chart Tabar"). Loaded once.
+   */
+  vocabulary?: () => Promise<string[]>;
+}
+
+export function createGroqTranscriber(apiKey: string, model: string, options: GroqTranscriberOptions = {}): Transcriber {
+  const doFetch = options.fetch ?? fetch;
+  const url = `${options.baseUrl ?? GROQ_BASE_URL}/audio/transcriptions`;
+  let prompt: Promise<string> | undefined;
+  const getPrompt = () =>
+    (prompt ??= (options.vocabulary ? options.vocabulary() : Promise.resolve([])).then(whisperPrompt, (err) => {
+      prompt = undefined; // try again next time
+      console.warn("[groq] could not load the transcription vocabulary:", err);
+      return WHISPER_PROMPT;
+    }));
+  return {
+    async transcribe(audio, mimeType, signal) {
+      const form = new FormData();
+      form.append("file", new Blob([new Uint8Array(audio)], { type: mimeType }), `clip.${EXTENSIONS[mimeType] ?? "webm"}`);
+      form.append("model", model);
+      form.append("prompt", await getPrompt());
+      form.append("temperature", "0");
+      form.append("response_format", "json");
+      const res = await doFetch(url, { method: "POST", headers: { authorization: `Bearer ${apiKey}` }, body: form, signal });
+      const body = await res.text();
+      if (!res.ok) {
+        const wait = groqRetryAfterSec(res.headers.get("retry-after"), body);
+        const kind = classifyGroqStatus(res.status, wait === undefined ? null : String(wait));
+        const err = new Error(`Groq ${res.status}: ${body.slice(0, 300)}`);
+        if (kind && !signal?.aborted) throw new LlmUnavailableError(kind.reason, kind.cooldownSec, err);
+        throw err;
+      }
+      const text = String((JSON.parse(body) as { text?: string }).text ?? "").trim();
+      return text.replace(/^["“]|["”]$/g, "");
+    },
+  };
+}
+
+/** Try each transcriber in order; move on only when one is unavailable (quota, overload, retired). */
+export function createFallbackTranscriber(transcribers: Transcriber[]): Transcriber {
+  if (transcribers.length === 1) return transcribers[0];
+  return {
+    async transcribe(audio, mimeType, signal) {
+      let lastErr: unknown;
+      for (const t of transcribers) {
+        try {
+          return await t.transcribe(audio, mimeType, signal);
+        } catch (err) {
+          if (signal?.aborted || !(err instanceof LlmUnavailableError)) throw err;
           lastErr = err;
         }
       }

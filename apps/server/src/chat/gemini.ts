@@ -213,14 +213,21 @@ const TRANSCRIBE_PROMPT =
  * recognition is missing or cannot reach its cloud service. Uses the same
  * model fallback as chat.
  */
-export function createGeminiTranscriber(apiKey: string, models: string[]): Transcriber {
+export function createGeminiTranscriber(apiKey: string, models: string[], options: { tryRestingModels?: boolean } = {}): Transcriber {
   const ai = new GoogleGenAI({ apiKey });
   const list = [...new Set(models.map((m) => m.trim()).filter(Boolean))];
   const restUntil = new Map<string, number>();
+  let lastReason: UnavailableReason = "overloaded";
   return {
     async transcribe(audio, mimeType, signal) {
       const now = Date.now();
-      const order = [...list.filter((m) => (restUntil.get(m) ?? 0) <= now), ...list.filter((m) => (restUntil.get(m) ?? 0) > now)];
+      const ready = list.filter((m) => (restUntil.get(m) ?? 0) <= now);
+      // With another transcriber behind this one, don't retry resting models.
+      if (ready.length === 0 && options.tryRestingModels === false) {
+        const soonest = Math.min(...list.map((m) => restUntil.get(m)!));
+        throw new LlmUnavailableError(lastReason, Math.max(0, Math.round((soonest - now) / 1000)), new Error("all Gemini models resting"));
+      }
+      const order = [...ready, ...list.filter((m) => (restUntil.get(m) ?? 0) > now)];
       let last: { reason: UnavailableReason; err: unknown } | undefined;
       for (const model of order) {
         try {
@@ -236,6 +243,7 @@ export function createGeminiTranscriber(apiKey: string, models: string[]): Trans
           if (!kind) throw err;
           restUntil.set(model, Date.now() + kind.cooldownSec * 1000);
           if (!last || kind.reason === "quota") last = { reason: kind.reason, err };
+          lastReason = last.reason;
         }
       }
       const soonest = Math.min(...list.map((m) => restUntil.get(m) ?? Date.now()));
