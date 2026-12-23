@@ -10,13 +10,11 @@ import { Button, Modal, cx, inputClass } from "./ui";
  *
  * A production server has no SMS or email provider, so it answers every code
  * request with 503 OTP_DELIVERY_NOT_CONFIGURED, and the status endpoint does
- * not say whether delivery works. The UI is therefore shown only in a Vite dev
- * build (whose server runs in dev mode and returns the code on screen), or when
- * the build sets VITE_OTP_ENABLED=true. VITE_OTP_ENABLED=false hides it even in
- * dev, for a dev build that talks to a production server.
+ * not say whether delivery works. The UI is therefore hidden in every build,
+ * dev included, unless the build sets VITE_OTP_ENABLED=true (for the local OTP
+ * demo, with a server in dev mode that shows the code on screen).
  */
-const OTP_FLAG = import.meta.env.VITE_OTP_ENABLED as string | undefined;
-export const OTP_AVAILABLE = OTP_FLAG === "true" || (OTP_FLAG !== "false" && import.meta.env.DEV);
+export const OTP_AVAILABLE = import.meta.env.VITE_OTP_ENABLED === "true";
 
 type Status = { verified: boolean; verifiedAt: string | null };
 const EVENT = "twiggy:otp-status";
