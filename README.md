@@ -47,6 +47,7 @@ Put settings in your shell or in a root `.env` file next to
 `docker-compose.yml`. `JWT_SECRET` is required. Compose passes these through:
 
 - `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODELS`
+- `GROQ_API_KEY`, `GROQ_MODEL` (optional second provider)
 - `CORS_ORIGIN`
 - The `RATE_LIMIT_*` settings and `AUDIT_LOG` (see [Security](#security))
 
@@ -54,6 +55,33 @@ The containers run with `NODE_ENV=production`, and the web app leaves out the
 optional OTP badge, because production has no SMS or email provider. For
 the local OTP demo, with the code shown on screen, run
 `NODE_ENV=development VITE_OTP_ENABLED=true docker compose up --build`.
+
+### Deploy (one container)
+
+The root `Dockerfile` builds a single image for hosting platforms (Railway,
+Fly.io, Render and similar): the server also serves the built web app, so one
+URL answers the app, `/api`, `/mcp` and `/.well-known`. The catalog is part of
+the image and is upserted on every start.
+
+```bash
+docker build -t twiggy-genie .
+docker run -p 3001:3001 -e JWT_SECRET=$(openssl rand -hex 32) \
+  -e GEMINI_API_KEY=... -v twiggy-db:/var/lib/twiggy twiggy-genie
+```
+
+On a platform:
+
+- Deploy from the repo's root `Dockerfile`. The platform's `PORT` is used.
+- Attach a persistent disk at `/var/lib/twiggy`. Without one, users, carts and
+  orders (and every issued token's user) are lost on each restart.
+- Run one always-on instance: the order simulator, live tracking and rate
+  limits live in the server process.
+- Set `JWT_SECRET`, plus `GEMINI_API_KEY` and/or `GROQ_API_KEY` for chat, and
+  `CORS_ORIGIN` to the public URL. `TRUST_PROXY=1` is preset, so MCP discovery
+  URLs use the public `https://` address.
+
+The container starts as root only to make a freshly mounted disk writable, then
+runs the server as the unprivileged `node` user.
 
 ## Features
 
@@ -266,6 +294,22 @@ hung stream can't leave the chat waiting. If it stalls after text has been shown
 event says why (`LLM_QUOTA_EXCEEDED`, `LLM_OVERLOADED`, `LLM_MODEL_NOT_FOUND`) and
 roughly when to try again. The evals use `GEMINI_MODEL` only, so their numbers
 belong to one model.
+
+**Groq as a second provider (optional).** Set `GROQ_API_KEY` (and optionally
+`GROQ_MODEL`, default `openai/gpt-oss-120b`). When every Gemini model is
+unavailable for a step (quota, overload, retired or stalled) and nothing has
+been shown yet, that step goes to Groq's OpenAI-compatible API instead, with
+the same tools, gates and guardrails. A turn can start on Gemini and finish on
+Groq; once it has moved to Groq it stays there until the turn ends (Gemini 3
+rejects tool calls without its own thought signatures), and the next message
+starts on Gemini again. With only `GROQ_API_KEY` set, Groq answers every step.
+The `done` event's `model` then reads `groq:<model>`. Voice transcription stays
+on Gemini.
+
+When Groq asks for a short wait (up to 20 s) the step waits and retries, up to
+twice. Groq's free tier allows about 8,000 tokens a minute for this model and a
+Genie step sends about 2,500, so on the free tier Groq covers short Gemini
+outages; a full day without Gemini needs Groq's paid tier.
 
 Besides the prompt rules, the chat agent enforces these in code
 (`apps/server/src/chat/agent.ts`), on top of the commerce guardrails:

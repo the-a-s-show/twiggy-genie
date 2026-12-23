@@ -1,5 +1,7 @@
 import cors from "cors";
 import express, { type ErrorRequestHandler } from "express";
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { corsOrigins, env } from "./lib/env.js";
 import { MCP_PROTECTED_RESOURCE_PATH, PROTECTED_RESOURCE_PATH, baseUrlOf, protectedResourceMetadata } from "./lib/resourceMetadata.js";
 import { mcpCors, mcpRouter } from "./mcp/server.js";
@@ -47,6 +49,8 @@ export function createApp(options: AppOptions = {}) {
     res.status(404).json({ error: "Not found" });
   });
 
+  if (env.WEB_DIST_DIR) serveWebApp(app, env.WEB_DIST_DIR);
+
   const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     if (err?.type === "entity.parse.failed") {
       res.status(400).json({ error: "Malformed JSON body" });
@@ -62,4 +66,38 @@ export function createApp(options: AppOptions = {}) {
   app.use(errorHandler);
 
   return app;
+}
+
+/**
+ * Serve the built web app (single-container deploys). Hashed assets are cached
+ * for a year; every other GET that is not an API, MCP or discovery path gets
+ * index.html, so client-side routes such as /?group=CODE work. Page headers
+ * match apps/web/headers.inc: the microphone stays allowed for voice ordering.
+ */
+function serveWebApp(app: express.Express, dir: string) {
+  const root = path.resolve(dir);
+  const index = path.join(root, "index.html");
+  if (!existsSync(index)) {
+    console.warn(`[web] WEB_DIST_DIR has no index.html (${root}); not serving the web app`);
+    return;
+  }
+  const pageHeaders: express.RequestHandler = (_req, res, next) => {
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "microphone=(self), camera=(), geolocation=()");
+    next();
+  };
+  app.use(
+    "/assets",
+    pageHeaders,
+    express.static(path.join(root, "assets"), { immutable: true, maxAge: "1y", index: false }),
+    (_req, res) => void res.status(404).type("text/plain").send("Not found"),
+  );
+  app.use(pageHeaders, express.static(root, { index: false, maxAge: 0 }));
+  const apiPath = (p: string) => p === "/mcp" || p.startsWith("/mcp/") || p.startsWith("/api/") || p.startsWith("/.well-known/");
+  app.use((req, res, next) => {
+    if ((req.method !== "GET" && req.method !== "HEAD") || apiPath(req.path)) return next();
+    res.setHeader("Cache-Control", "no-cache");
+    pageHeaders(req, res, () => res.sendFile(index));
+  });
+  console.log(`[web] serving the web app from ${root}`);
 }

@@ -87,6 +87,11 @@ export function classifyGeminiError(err: unknown): { reason: UnavailableReason; 
 export interface GeminiModelOptions {
   /** Default 45 s. */
   stallTimeoutMs?: number;
+  /**
+   * When every model is resting, still try them once (default true). Set false
+   * when another provider follows (createFallbackModel), so it is used at once.
+   */
+  tryRestingModels?: boolean;
   /** For tests: stands in for the @google/genai client. */
   client?: { models: Pick<GoogleGenAI["models"], "generateContentStream"> };
 }
@@ -97,6 +102,7 @@ export function createGeminiModel(apiKey: string, models: string | string[], opt
   const list = [...new Set((Array.isArray(models) ? models : [models]).map((m) => m.trim()).filter(Boolean))];
   if (list.length === 0) throw new Error("createGeminiModel: no model given");
   const restUntil = new Map<string, number>();
+  let lastReason: UnavailableReason | undefined;
 
   async function stepWith(model: string, args: Parameters<ChatModel["step"]>[0], emitted: { any: boolean }) {
     const { system, contents, tools, signal, onText } = args;
@@ -159,6 +165,10 @@ export function createGeminiModel(apiKey: string, models: string | string[], opt
       const ready = list.filter((m) => (restUntil.get(m) ?? 0) <= now);
       const resting = list.filter((m) => (restUntil.get(m) ?? 0) > now).sort((a, b) => restUntil.get(a)! - restUntil.get(b)!);
       let last: { reason: UnavailableReason; err: unknown } | undefined;
+      if (ready.length === 0 && options.tryRestingModels === false) {
+        const soonest = restUntil.get(resting[0])!;
+        throw new LlmUnavailableError(lastReason ?? "overloaded", Math.max(0, Math.round((soonest - now) / 1000)), new Error("all Gemini models resting"));
+      }
 
       for (const model of [...ready, ...resting]) {
         const emitted = { any: false };
@@ -175,6 +185,7 @@ export function createGeminiModel(apiKey: string, models: string | string[], opt
           if (!last || kind.reason === "quota" || (kind.reason === "overloaded" && last.reason === "not_found")) {
             last = { reason: kind.reason, err };
           }
+          lastReason = last.reason;
         }
       }
       const soonest = Math.min(...list.map((m) => restUntil.get(m) ?? Date.now()));

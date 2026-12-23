@@ -8,6 +8,16 @@ const EnvSchema = z.object({
   JWT_SECRET: z.string().min(16, "JWT_SECRET must be at least 16 characters"),
   JWT_EXPIRES_IN: z.string().default("7d"),
   CORS_ORIGIN: z.string().default("http://localhost:5173"),
+  /**
+   * Optional: a built web app (apps/web/dist) to serve from this server, so one
+   * container answers the app, /api, /mcp and /.well-known (see the root
+   * Dockerfile). Unset in development and in docker-compose, where Vite or
+   * nginx serves the app.
+   */
+  WEB_DIST_DIR: z
+    .string()
+    .optional()
+    .transform((v) => (v && v.trim() ? v.trim() : undefined)),
   /** Optional: without it the server runs and POST /api/chat answers 503. */
   GEMINI_API_KEY: z
     .string()
@@ -19,6 +29,16 @@ const EnvSchema = z.object({
     .string()
     .default("gemini-3.1-flash-lite,gemini-3.5-flash")
     .transform((v) => v.split(",").map((m) => m.trim()).filter(Boolean)),
+  /**
+   * Optional second provider: Groq (OpenAI-compatible). Tried when every
+   * Gemini model is out of quota, overloaded or stalled, or used alone when
+   * GEMINI_API_KEY is unset.
+   */
+  GROQ_API_KEY: z
+    .string()
+    .optional()
+    .transform((v) => (v && v.trim() ? v.trim() : undefined)),
+  GROQ_MODEL: z.string().min(1).default("openai/gpt-oss-120b"),
   /** A model call that sends nothing for this long is cancelled and the next model is tried. */
   GEMINI_STALL_TIMEOUT_SEC: z.coerce.number().positive().max(600).default(45),
 

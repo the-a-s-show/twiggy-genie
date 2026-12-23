@@ -12,12 +12,13 @@
  *   error         { error, message }            the model call failed
  *   done          { steps, stopReason, model?, usage? }  always last; usage = { inputTokens, outputTokens, latencyMs } for the turn
  *
- * Without GEMINI_API_KEY the route answers 503 { error: "LLM_NOT_CONFIGURED" }
- * before any streaming starts.
+ * Without GEMINI_API_KEY or GROQ_API_KEY the route answers 503
+ * { error: "LLM_NOT_CONFIGURED" } before any streaming starts.
  */
 import express, { Router } from "express";
 import { z } from "zod";
 import { runChat, type ChatEvent, type ChatModel } from "../chat/agent.js";
+import { createFallbackModel, createGroqModel } from "../chat/groq.js";
 import { createGeminiModel, createGeminiTranscriber, GeminiStallError, LlmUnavailableError, type Transcriber } from "../chat/gemini.js";
 import { env } from "../lib/env.js";
 import { startSse } from "../lib/sse.js";
@@ -39,13 +40,25 @@ const HISTORY_LIMIT = 20;
 /** Returns the model to use, or null when none is configured. */
 export type ModelProvider = () => ChatModel | null;
 
-let geminiModel: ChatModel | null = null;
+let chatModel: ChatModel | null = null;
+/** Gemini first (with its own model fallbacks), then Groq; either one alone when only its key is set. */
 export const defaultModelProvider: ModelProvider = () => {
-  if (!env.GEMINI_API_KEY) return null;
-  geminiModel ??= createGeminiModel(env.GEMINI_API_KEY, [env.GEMINI_MODEL, ...env.GEMINI_FALLBACK_MODELS], {
-    stallTimeoutMs: env.GEMINI_STALL_TIMEOUT_SEC * 1000,
-  });
-  return geminiModel;
+  if (chatModel) return chatModel;
+  const stallTimeoutMs = env.GEMINI_STALL_TIMEOUT_SEC * 1000;
+  const providers: ChatModel[] = [];
+  if (env.GEMINI_API_KEY) {
+    providers.push(
+      createGeminiModel(env.GEMINI_API_KEY, [env.GEMINI_MODEL, ...env.GEMINI_FALLBACK_MODELS], {
+        stallTimeoutMs,
+        // With Groq behind it, go straight there while every Gemini model rests.
+        tryRestingModels: !env.GROQ_API_KEY,
+      }),
+    );
+  }
+  if (env.GROQ_API_KEY) providers.push(createGroqModel(env.GROQ_API_KEY, env.GROQ_MODEL, { stallTimeoutMs }));
+  if (providers.length === 0) return null;
+  chatModel = createFallbackModel(providers);
+  return chatModel;
 };
 
 /** Turn a model failure into something the user can act on. */
@@ -135,7 +148,7 @@ export function createChatRouter(getModel: ModelProvider = defaultModelProvider,
     if (!model) {
       res.status(503).json({
         error: "LLM_NOT_CONFIGURED",
-        message: "The chat assistant is not configured on this server: set GEMINI_API_KEY and restart.",
+        message: "The chat assistant is not configured on this server: set GEMINI_API_KEY or GROQ_API_KEY and restart.",
       });
       return;
     }
@@ -153,14 +166,14 @@ export function createChatRouter(getModel: ModelProvider = defaultModelProvider,
         model,
         emit,
         signal: abort.signal,
-        modelName: model === geminiModel ? env.GEMINI_MODEL : undefined,
+        modelName: model === chatModel ? (env.GEMINI_API_KEY ? env.GEMINI_MODEL : `groq:${env.GROQ_MODEL}`) : undefined,
       });
     } catch (err) {
       if (abort.signal.aborted) return; // client went away
       console.error("[chat] failed:", err);
       const { error, message } = describeChatError(err);
       emit("error", { error, message });
-      emit("done", { steps: 0, stopReason: "error", ...(model === geminiModel ? { model: env.GEMINI_MODEL } : {}) });
+      emit("done", { steps: 0, stopReason: "error", ...(model === chatModel && env.GEMINI_API_KEY ? { model: env.GEMINI_MODEL } : {}) });
     } finally {
       sse.close();
     }
