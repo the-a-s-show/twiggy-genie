@@ -9,7 +9,11 @@ COPY apps/web/package.json apps/web/
 COPY apps/server/package.json apps/server/
 RUN npm ci -w apps/web --no-audit --no-fund
 COPY apps/web apps/web
-RUN npm run build -w apps/web
+# The OTP badge is left out unless this is "true": a production server has no
+# SMS or email provider and answers code requests with 503. Set it together
+# with NODE_ENV=development on the server for the local OTP demo.
+ARG VITE_OTP_ENABLED=false
+RUN VITE_OTP_ENABLED=$VITE_OTP_ENABLED npm run build -w apps/web
 
 FROM nginx:1.27-alpine
 # The nginx image renders templates with envsubst at start (only defined vars).

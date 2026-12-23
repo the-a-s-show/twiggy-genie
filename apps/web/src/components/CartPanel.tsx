@@ -2,7 +2,7 @@ import { AlertTriangle, Check, Copy, Link2, RefreshCw, ShoppingBag, Store, Trash
 import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "../auth";
 import { ApiError, api } from "../lib/api";
-import { OtpBadge } from "./OtpVerify";
+import { OTP_AVAILABLE, OtpBadge } from "./OtpVerify";
 import { formatInr, type Cart, type GroupMergeResult, type GroupView } from "../lib/types";
 import { AllergenBadge, Button, DietBadge, PanelHeader, cx } from "./ui";
 
@@ -151,9 +151,11 @@ export function CartPanel({
             <dd className="tabular-nums">{formatInr(cart.total)}</dd>
           </div>
           {user && user.defaultBudget > 0 && <BudgetMeter total={cart.total} budget={user.defaultBudget} />}
-          <div className="flex justify-end pt-1.5">
-            <OtpBadge compact />
-          </div>
+          {OTP_AVAILABLE && (
+            <div className="flex justify-end pt-1.5">
+              <OtpBadge compact />
+            </div>
+          )}
         </dl>
       )}
     </section>

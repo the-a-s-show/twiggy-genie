@@ -7,7 +7,17 @@ import { Button, Modal, cx, inputClass } from "./ui";
 /**
  * Optional OTP verification. Nothing in the app requires it: it only adds a
  * "Verified" badge. One status per signed-in user, shared by every badge.
+ *
+ * A production server has no SMS or email provider, so it answers every code
+ * request with 503 OTP_DELIVERY_NOT_CONFIGURED, and the status endpoint does
+ * not say whether delivery works. The UI is therefore shown only in a Vite dev
+ * build (whose server runs in dev mode and returns the code on screen), or when
+ * the build sets VITE_OTP_ENABLED=true. VITE_OTP_ENABLED=false hides it even in
+ * dev, for a dev build that talks to a production server.
  */
+const OTP_FLAG = import.meta.env.VITE_OTP_ENABLED as string | undefined;
+export const OTP_AVAILABLE = OTP_FLAG === "true" || (OTP_FLAG !== "false" && import.meta.env.DEV);
+
 type Status = { verified: boolean; verifiedAt: string | null };
 const EVENT = "twiggy:otp-status";
 let cache: { userId: string; status: Status } | null = null;
@@ -15,7 +25,7 @@ let cache: { userId: string; status: Status } | null = null;
 function useOtpStatus(userId: string | undefined) {
   const [status, setStatus] = useState<Status | null>(cache && cache.userId === userId ? cache.status : null);
   useEffect(() => {
-    if (!userId) return;
+    if (!userId || !OTP_AVAILABLE) return;
     const onChange = () => cache?.userId === userId && setStatus(cache.status);
     window.addEventListener(EVENT, onChange);
     if (!cache || cache.userId !== userId) {
@@ -42,7 +52,7 @@ export function OtpBadge({ className, compact }: { className?: string; compact?:
   const { user } = useAuth();
   const status = useOtpStatus(user?.id);
   const [open, setOpen] = useState(false);
-  if (!user || !status) return null;
+  if (!OTP_AVAILABLE || !user || !status) return null;
 
   if (status.verified) {
     return (

@@ -50,9 +50,10 @@ Put settings in your shell or in a root `.env` file next to
 - `CORS_ORIGIN`
 - The `RATE_LIMIT_*` settings and `AUDIT_LOG` (see [Security](#security))
 
-The containers run with `NODE_ENV=production`. Run
-`NODE_ENV=development docker compose up` for the local OTP demo, so the code
-is shown on screen.
+The containers run with `NODE_ENV=production`, and the web image leaves out
+the optional OTP badge, because production has no SMS or email provider. For
+the local OTP demo, with the code shown on screen, run
+`NODE_ENV=development VITE_OTP_ENABLED=true docker compose up --build`.
 
 ## Features
 
@@ -107,8 +108,8 @@ Beyond chat ordering, the cart and live tracking:
   that answered, the input and output tokens, and the latency (from the chat's
   `done` event).
 - **Optional OTP verification.** A **Verify with OTP** badge in the profile
-  editor and the cart. Nothing requires it. In development the code is shown on
-  screen, because no SMS or email provider is set up. See
+  editor and the cart, shown only in development, where the code appears on
+  screen because no SMS or email provider is set up. Nothing requires it. See
   [OTP verification](#otp-verification-optional).
 - **Defense in depth.** Rate limits, a redacted security audit log, a tamper
   seal on order previews and security headers. See [Security](#security).
@@ -455,8 +456,8 @@ Evaluator access is unchanged by the measures below:
 
 ### OTP verification (optional)
 
-The profile editor and the cart show a **Verify with OTP** badge, which
-becomes **Verified** after a successful check. The code:
+In development, the profile editor and the cart show a **Verify with OTP**
+badge, which becomes **Verified** after a successful check. The code:
 
 - Is 6 digits, valid for 5 minutes, and single use.
 - Is stored only as an HMAC keyed from `JWT_SECRET`.
@@ -472,6 +473,21 @@ There is no SMS or email provider. When `NODE_ENV` is not `production`,
 In production the code is never returned, and the request answers `503
 OTP_DELIVERY_NOT_CONFIGURED`. Verification status comes from the
 `OtpChallenge` table, so the user object in tokens and responses is unchanged.
+
+The status endpoint does not say whether delivery works, so the web app decides
+when it is built:
+
+| Build | OTP badge |
+| --- | --- |
+| `npm run dev` (Vite dev build) | Shown |
+| `npm run build` and the Docker web image | Hidden |
+| `VITE_OTP_ENABLED=true` at build time | Shown |
+| `VITE_OTP_ENABLED=false` at build time | Hidden, also in dev |
+
+Set `VITE_OTP_ENABLED=false` in `apps/web/.env` when a dev build talks to a
+production server, such as the Docker API on :3001. In Docker, pass
+`VITE_OTP_ENABLED=true` (a build argument of the web image) together with
+`NODE_ENV=development`.
 
 ### Rate limits
 

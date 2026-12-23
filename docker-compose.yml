@@ -47,6 +47,10 @@ services:
     build:
       context: .
       dockerfile: apps/web/Dockerfile
+      args:
+        # Shows the optional OTP badge. Only useful with NODE_ENV=development,
+        # since production has no SMS or email provider (see README "Docker").
+        VITE_OTP_ENABLED: ${VITE_OTP_ENABLED:-false}
     ports:
       - "5173:80"
     depends_on:
