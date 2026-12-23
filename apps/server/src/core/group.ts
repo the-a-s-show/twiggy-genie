@@ -129,7 +129,7 @@ export function publicGroupView(g: GroupWithAll, now = new Date()) {
       id: r.id,
       name: cleanUntrustedText(r.name, 120),
       cuisine: cleanUntrustedText(r.cuisine, 120),
-      description: cleanUntrustedText(r.description, 300),
+      description: cleanUntrustedText(r.description, 300, { wholeSentences: true }),
       city: r.city,
       rating: r.rating,
       isOpen: r.isOpen,
@@ -144,7 +144,7 @@ export function publicGroupView(g: GroupWithAll, now = new Date()) {
         return {
           id: d.id,
           name: cleanUntrustedText(d.name, 120),
-          description: cleanUntrustedText(d.description, 300),
+          description: cleanUntrustedText(d.description, 300, { wholeSentences: true }),
           price: d.price,
           diet: d.diet,
           spiceLevel: d.spiceLevel,
