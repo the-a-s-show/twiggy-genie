@@ -457,6 +457,11 @@ export async function runChat(opts: {
     previewedThisTurn: false,
   };
   let callSeq = 0;
+  // Previews created in this turn. If the turn fails or stops before Genie's
+  // reply is done, the user may never have seen the total, so these are
+  // withdrawn: a later "yes" then gets a fresh preview instead of an order.
+  const previewIds: string[] = [];
+  let finished = false;
 
   // An open-ended request must get exactly one clarifying question. The reply
   // is held until the turn ends (it is short), then trimmed to one question.
@@ -469,7 +474,10 @@ export async function runChat(opts: {
   };
   try {
     for (let step = 1; step <= MAX_STEPS; step++) {
-      if (signal.aborted) return done(step - 1, "aborted");
+      if (signal.aborted) {
+        await withdrawPreviews(user.id, previewIds);
+        return done(step - 1, "aborted");
+      }
 
       const turn = await model.step({
         system,
@@ -486,6 +494,7 @@ export async function runChat(opts: {
       contents.push({ role: "model", parts: turn.parts.length ? turn.parts : [{ text: turn.text }] });
       if (turn.calls.length === 0) {
         flush();
+        finished = true;
         return done(step, "complete");
       }
 
@@ -507,7 +516,10 @@ export async function runChat(opts: {
         emit("tool_result", result.ok ? { id, name: call.name, ok: true, result: result.data } : { id, name: call.name, ok: false, error: result.error });
 
         if (result.ok) {
-          if (call.name === "preview_order") gate.previewedThisTurn = true;
+          if (call.name === "preview_order") {
+            gate.previewedThisTurn = true;
+            previewIds.push((result.data as { confirmationId: string }).confirmationId);
+          }
           if (call.name === "add_to_cart") emit("cart_updated", { cart: (result.data as { cart: unknown }).cart });
           if (call.name === "place_order") {
             const { order } = result.data as { order: OrderView };
@@ -527,10 +539,22 @@ export async function runChat(opts: {
     }
 
     flush();
+    await withdrawPreviews(user.id, previewIds);
     emit("token", { text: "\n\nSorry, that took more steps than I can handle at once. Could you tell me what you'd like next?" });
     done(MAX_STEPS, "max_steps");
   } catch (err) {
     flush(); // show what the model said before the failure
+    if (!finished) await withdrawPreviews(user.id, previewIds).catch(() => {});
     throw err;
   }
+}
+
+/**
+ * Delete unused previews the user may not have seen. place_order with one of
+ * them then answers CONFIRMATION_INVALID ("call preview_order again"), and the
+ * system prompt no longer lists it as the pending preview.
+ */
+async function withdrawPreviews(userId: string, ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  await prisma.orderConfirmation.deleteMany({ where: { id: { in: ids }, userId, used: false } });
 }
