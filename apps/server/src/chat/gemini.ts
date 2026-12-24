@@ -227,8 +227,19 @@ const TRANSCRIBE_PROMPT =
  * recognition is missing or cannot reach its cloud service. Uses the same
  * model fallback as chat.
  */
-export function createGeminiTranscriber(apiKey: string, models: string[], options: { tryRestingModels?: boolean } = {}): Transcriber {
-  const ai = new GoogleGenAI({ apiKey });
+export function createGeminiTranscriber(
+  apiKey: string,
+  models: string[],
+  options: {
+    tryRestingModels?: boolean;
+    /** A model that has not answered after this long is cancelled and the next one is tried. Default 20 s. */
+    stallTimeoutMs?: number;
+    /** For tests: a stand-in for the @google/genai client. */
+    client?: { models: Pick<GoogleGenAI["models"], "generateContent"> };
+  } = {},
+): Transcriber {
+  const ai = options.client ?? new GoogleGenAI({ apiKey });
+  const stallMs = options.stallTimeoutMs ?? 20_000;
   const list = [...new Set(models.map((m) => m.trim()).filter(Boolean))];
   const restUntil = new Map<string, number>();
   let lastReason: UnavailableReason = "overloaded";
@@ -245,11 +256,19 @@ export function createGeminiTranscriber(apiKey: string, models: string[], option
       let last: { reason: UnavailableReason; err: unknown } | undefined;
       for (const model of order) {
         try {
-          const res = await ai.models.generateContent({
+          // Cancelled by the caller (client went away) or by the stall timer,
+          // so a hung request moves on instead of waiting for Google.
+          const local = new AbortController();
+          const res = await withinStallTimeout(
+            ai.models.generateContent({
+              model,
+              contents: [{ role: "user", parts: [{ inlineData: { mimeType, data: audio.toString("base64") } }, { text: TRANSCRIBE_PROMPT }] }],
+              config: { temperature: 0, abortSignal: signal ? AbortSignal.any([signal, local.signal]) : local.signal },
+            }),
+            stallMs,
             model,
-            contents: [{ role: "user", parts: [{ inlineData: { mimeType, data: audio.toString("base64") } }, { text: TRANSCRIBE_PROMPT }] }],
-            config: { temperature: 0, abortSignal: signal },
-          });
+            local,
+          );
           restUntil.delete(model);
           return (res.text ?? "").trim().replace(/^["“]|["”]$/g, "");
         } catch (err) {

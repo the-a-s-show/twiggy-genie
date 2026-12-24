@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { classifyGeminiError, createGeminiModel, GeminiStallError, isNetworkError, LlmUnavailableError } from "./gemini.js";
+import { classifyGeminiError, createGeminiModel, createGeminiTranscriber, GeminiStallError, isNetworkError, LlmUnavailableError } from "./gemini.js";
 
 const apiError = (code: number, extra = "") =>
   new Error(`{"error":{"code":${code},"message":"x"${extra}}}`);
@@ -134,5 +134,48 @@ describe("network errors", () => {
       createGeminiModel("k", models, { client }).step({ system: "", contents: [], tools: [], signal: new AbortController().signal, onText: () => {} });
     assert.equal((await step(["a", "b"])).text, "hello from b");
     await assert.rejects(step(["c"]), (err: unknown) => err instanceof LlmUnavailableError && err.reason === "overloaded");
+  });
+});
+
+describe("transcription time limit", () => {
+  /** Fake client: "hang" models never answer (until aborted); others return their name as the transcript. */
+  function fakeClient(hang: string[]) {
+    const aborted: string[] = [];
+    const client = {
+      models: {
+        generateContent: (async ({ model, config }: { model: string; config: { abortSignal: AbortSignal } }) => {
+          if (hang.includes(model)) {
+            await new Promise<never>((_, reject) =>
+              config.abortSignal.addEventListener("abort", () => (aborted.push(model), reject(config.abortSignal.reason)), { once: true }),
+            );
+          }
+          return { text: `heard by ${model}` };
+        }) as never,
+      },
+    };
+    return { client, aborted };
+  }
+  const audio = Buffer.alloc(2000);
+
+  it("cancels a model that does not answer and uses the next one", async () => {
+    const { client, aborted } = fakeClient(["a"]);
+    const t = createGeminiTranscriber("k", ["a", "b"], { client, stallTimeoutMs: 50 });
+    const started = Date.now();
+    assert.equal(await t.transcribe(audio, "audio/wav"), "heard by b");
+    assert.deepEqual(aborted, ["a"]);
+    assert.ok(Date.now() - started < 1000);
+  });
+
+  it("reports overloaded when every model hangs, so the Groq fallback can take over", async () => {
+    const { client } = fakeClient(["a", "b"]);
+    const t = createGeminiTranscriber("k", ["a", "b"], { client, stallTimeoutMs: 50 });
+    await assert.rejects(t.transcribe(audio, "audio/wav"), (err: unknown) => err instanceof LlmUnavailableError && err.reason === "overloaded");
+  });
+
+  it("leaves a normal answer alone", async () => {
+    const { client, aborted } = fakeClient([]);
+    const t = createGeminiTranscriber("k", ["a"], { client, stallTimeoutMs: 50 });
+    assert.equal(await t.transcribe(audio, "audio/wav"), "heard by a");
+    assert.deepEqual(aborted, []);
   });
 });

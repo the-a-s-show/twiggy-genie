@@ -92,7 +92,7 @@ export const defaultTranscriberProvider = (): Transcriber | null => {
   if (transcriber) return transcriber;
   const list: Transcriber[] = [];
   if (env.GEMINI_API_KEY) {
-    list.push(createGeminiTranscriber(env.GEMINI_API_KEY, [env.GEMINI_MODEL, ...env.GEMINI_FALLBACK_MODELS], { tryRestingModels: !env.GROQ_API_KEY }));
+    list.push(createGeminiTranscriber(env.GEMINI_API_KEY, [env.GEMINI_MODEL, ...env.GEMINI_FALLBACK_MODELS], { tryRestingModels: !env.GROQ_API_KEY, stallTimeoutMs: env.GEMINI_STALL_TIMEOUT_SEC * 1000 }));
   }
   if (env.GROQ_API_KEY) {
     list.push(createGroqTranscriber(env.GROQ_API_KEY, env.GROQ_TRANSCRIBE_MODEL, { vocabulary: restaurantNameWords }));

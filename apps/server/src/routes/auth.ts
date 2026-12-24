@@ -134,6 +134,14 @@ authRouter.put("/auth/profile", requireAuth, async (req, res) => {
  * POST /api/eval/token {diet, allergens, city, budget} -> {token, user}
  * Creates a fresh throwaway user (random email, unusable password).
  */
+/** Opened in a browser (GET): say how to use it instead of a bare 404. */
+authRouter.get("/eval/token", (_req, res) => {
+  res.set("Allow", "POST").status(405).json({
+    error: "METHOD_NOT_ALLOWED",
+    message: 'Use POST with a JSON body, e.g. {"diet":"veg","allergens":[],"city":"Delhi","budget":500}. The response is {"token","user"}; send the token as "Authorization: Bearer <token>" to /mcp.',
+  });
+});
+
 authRouter.post("/eval/token", async (req, res) => {
   const body = parseOr400(EvalTokenSchema, req.body, res);
   if (!body) return;

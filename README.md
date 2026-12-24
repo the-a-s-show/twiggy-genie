@@ -8,7 +8,7 @@ AI-powered food ordering over MCP.
 | --- | --- |
 | Web app | <https://twiggyserver-production.up.railway.app> |
 | MCP endpoint | `https://twiggyserver-production.up.railway.app/mcp` |
-| Eval token | `POST https://twiggyserver-production.up.railway.app/api/eval/token` |
+| Eval token | `POST https://twiggyserver-production.up.railway.app/api/eval/token` (POST only: opened in a browser it answers 405 with how to call it) |
 
 ```bash
 B=https://twiggyserver-production.up.railway.app
@@ -341,7 +341,8 @@ If the model answers 429 (quota used up), 503 (overloaded) or 404 (retired), the
 rests it and tries the next one in `GEMINI_FALLBACK_MODELS` (default
 `gemini-3.1-flash-lite,gemini-3.5-flash`). A call that sends nothing for
 `GEMINI_STALL_TIMEOUT_SEC` (default 20) is cancelled and handled the same way, so a
-hung stream can't leave the chat waiting. If it stalls after text has been shown, the
+hung stream can't leave the chat waiting. Voice transcription uses the same
+limit for each model, then falls back to Groq Whisper. If it stalls after text has been shown, the
 `error` event is `LLM_TIMEOUT`. If every model is unavailable, the `error`
 event says why (`LLM_QUOTA_EXCEEDED`, `LLM_OVERLOADED`, `LLM_MODEL_NOT_FOUND`) and
 roughly when to try again. The evals use `GEMINI_MODEL` only, so their numbers
