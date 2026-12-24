@@ -348,7 +348,7 @@ function describeUsual(orders: OrderView[]): string {
   const items = order.items.map((i) => `${i.quantity} x ${i.name} (dishId ${i.dishId})`).join(", ");
   return (
     `${order.restaurant.name} (restaurantId ${order.restaurant.id}), ${count} of the last ${orders.length} orders. ` +
-    `Last order there (${order.createdAt.slice(0, 10)}): ${items}; total ${formatInr(order.totalAmount)}.\n` +
+    `Last order there (${orderAge(order.createdAt)}): ${items}; total ${formatInr(order.totalAmount)}.\n` +
     `"My usual" or "reorder my usual" means these items from this restaurant: add them with add_to_cart, then preview_order and wait for the user to confirm. ` +
     `If a dish is no longer available or now conflicts with their diet or allergens, the tools will say so: tell the user and offer alternatives.`
   );
