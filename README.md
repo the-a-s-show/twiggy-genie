@@ -1,6 +1,30 @@
 # Twiggy Genie
 
-AI-powered food ordering over MCP. npm-workspaces monorepo:
+AI-powered food ordering over MCP.
+
+## Live demo
+
+| | URL |
+| --- | --- |
+| Web app | <https://twiggyserver-production.up.railway.app> |
+| MCP endpoint | `https://twiggyserver-production.up.railway.app/mcp` |
+| Eval token | `POST https://twiggyserver-production.up.railway.app/api/eval/token` |
+
+```bash
+B=https://twiggyserver-production.up.railway.app
+TOKEN=$(curl -s -X POST $B/api/eval/token -H 'content-type: application/json' \
+  -d '{"diet":"veg","allergens":[],"city":"Delhi","budget":500}' | jq -r .token)
+curl -s -X POST $B/mcp -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -H 'accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_menu","arguments":{"restaurantId":"R001"}}}'
+```
+
+Every MCP client example below works against the live server too: replace
+`http://localhost:3001` with the URL above. It runs the one-container image
+([Deploy](#deploy-one-container)) on Railway. Chat uses Gemini's free tier
+with Groq as a fallback, so replies can be slow when Google is under heavy load.
+
+npm-workspaces monorepo:
 
 | Path | What |
 | --- | --- |
