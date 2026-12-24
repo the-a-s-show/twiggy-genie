@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { TOOL_DECLARATIONS, USUAL_ORDER_WINDOW, confirmsHighValueAmount, impersonatesConfirmation, isExplicitConfirmation, isOpenEndedRequest, toContents, toSingleQuestion, usualOrder } from "./agent.js";
+import { TOOL_DECLARATIONS, USUAL_ORDER_WINDOW, orderAge, confirmsHighValueAmount, impersonatesConfirmation, isExplicitConfirmation, isOpenEndedRequest, toContents, toSingleQuestion, usualOrder } from "./agent.js";
 import type { OrderView } from "../core/commerce.js";
 
 describe("isExplicitConfirmation", () => {
@@ -214,5 +214,19 @@ describe("usualOrder", () => {
   });
   it("uses the same 10-order window as the web chip", () => {
     assert.equal(USUAL_ORDER_WINDOW, 10);
+  });
+});
+
+describe("orderAge", () => {
+  const now = new Date("2026-12-24T18:40:00Z"); // 25 Dec, 00:10 in India
+  it("uses the day in India, not the UTC date", () => {
+    assert.equal(orderAge("2026-12-24T18:35:00Z", now), "today"); // 00:05 IST on the 25th, though the UTC date is the 24th
+    assert.equal(orderAge("2026-12-24T18:00:00Z", now), "yesterday"); // 23:30 IST on the 24th
+  });
+  it("counts whole days back", () => {
+    assert.equal(orderAge("2026-12-21T06:00:00Z", now), "4 days ago");
+  });
+  it("never says a future time is in the past", () => {
+    assert.equal(orderAge("2026-12-24T19:00:00Z", now), "today");
   });
 });
