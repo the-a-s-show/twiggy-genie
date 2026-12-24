@@ -41,9 +41,10 @@ export function CartPanel({
 
   return (
     <section
-      key={flash}
-      className={cx("flex min-h-0 flex-1 flex-col rounded-2xl bg-white shadow-sm ring-1 ring-stone-200", flash > 0 && "animate-[cart-flash_0.8s_ease-out]")}
+      className="relative flex min-h-0 flex-1 flex-col rounded-2xl bg-white shadow-sm ring-1 ring-stone-200"
     >
+      {/* The highlight restarts by remounting only this ring, so the panel keeps its state. */}
+      {flash > 0 && <span key={flash} aria-hidden className="pointer-events-none absolute inset-0 rounded-2xl animate-[cart-flash_0.8s_ease-out]" />}
       <PanelHeader
         icon={<ShoppingBag className="size-4" />}
         title={cart && cart.itemCount > 0 ? `Cart · ${cart.itemCount} item${cart.itemCount === 1 ? "" : "s"}` : "Cart"}
