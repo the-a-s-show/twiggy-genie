@@ -58,10 +58,24 @@ function withinStallTimeout<T>(promise: Promise<T>, ms: number, model: string, c
   return Promise.race([promise, stalled]).finally(() => clearTimeout(timer));
 }
 
+const NETWORK_CODES = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EPIPE", "ENETUNREACH", "EHOSTUNREACH"]);
+
+/** True when a fetch failed before any HTTP response: DNS, connection or socket errors. */
+export function isNetworkError(err: unknown): boolean {
+  for (let e = err as { name?: string; message?: string; code?: string; cause?: unknown } | undefined, i = 0; e && i < 4; e = e.cause as typeof e, i++) {
+    if (typeof e.code === "string" && (NETWORK_CODES.has(e.code) || e.code.startsWith("UND_ERR_"))) return true;
+    if (e.name === "TypeError" && /fetch failed/i.test(String(e.message))) return true;
+  }
+  return false;
+}
+
 /** Classify an API error as one worth falling back on, with how long to rest the model. */
 export function classifyGeminiError(err: unknown): { reason: UnavailableReason; cooldownSec: number } | null {
   // A stalled stream is treated like an overloaded model: rest it, try the next.
   if (err instanceof GeminiStallError) return { reason: "overloaded", cooldownSec: 30 };
+  // The request never reached Google (DNS failure, dropped connection): rest
+  // briefly and fall back like an overload instead of failing the turn.
+  if (isNetworkError(err)) return { reason: "overloaded", cooldownSec: 10 };
   const e = err as { status?: number; message?: string } | undefined;
   const msg = String(e?.message ?? "");
   const code = e?.status ?? Number(msg.match(/"code"\s*:\s*(\d{3})/)?.[1]);
@@ -85,7 +99,7 @@ export function classifyGeminiError(err: unknown): { reason: UnavailableReason; 
  * hung stream can't leave the chat waiting forever.
  */
 export interface GeminiModelOptions {
-  /** Default 45 s. */
+  /** Default 20 s. */
   stallTimeoutMs?: number;
   /**
    * When every model is resting, still try them once (default true). Set false
@@ -98,7 +112,7 @@ export interface GeminiModelOptions {
 
 export function createGeminiModel(apiKey: string, models: string | string[], options: GeminiModelOptions = {}): ChatModel {
   const ai = options.client ?? new GoogleGenAI({ apiKey });
-  const stallMs = options.stallTimeoutMs ?? 45_000;
+  const stallMs = options.stallTimeoutMs ?? 20_000;
   const list = [...new Set((Array.isArray(models) ? models : [models]).map((m) => m.trim()).filter(Boolean))];
   if (list.length === 0) throw new Error("createGeminiModel: no model given");
   const restUntil = new Map<string, number>();

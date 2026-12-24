@@ -42,7 +42,7 @@ const EnvSchema = z.object({
   /** Speech-to-text fallback for voice input when Gemini can't transcribe. */
   GROQ_TRANSCRIBE_MODEL: z.string().min(1).default("whisper-large-v3-turbo"),
   /** A model call that sends nothing for this long is cancelled and the next model is tried. */
-  GEMINI_STALL_TIMEOUT_SEC: z.coerce.number().positive().max(600).default(45),
+  GEMINI_STALL_TIMEOUT_SEC: z.coerce.number().positive().max(600).default(20),
 
   // --- Security ----------------------------------------------------------
   /** Express "trust proxy": set to 1 (or a subnet) behind nginx/a load balancer so rate limits see client IPs. */

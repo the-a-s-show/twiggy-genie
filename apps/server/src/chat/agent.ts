@@ -415,6 +415,11 @@ ${pendingText}
 
 export const MAX_STEPS = 8;
 
+/** Added to the conversation when a model ends a turn without any text. */
+export const EMPTY_REPLY_NUDGE = "(Your last reply was empty. Reply to the user now in plain text, based on the conversation and tool results so far.)";
+/** Shown when the model stays silent even after EMPTY_REPLY_NUDGE. */
+export const EMPTY_REPLY_FALLBACK = "Sorry, I didn't manage a reply just then. Could you say that again?";
+
 export interface HistoryMessage {
   role: "user" | "assistant";
   content: string;
@@ -462,11 +467,17 @@ export async function runChat(opts: {
   // withdrawn: a later "yes" then gets a fresh preview instead of an order.
   const previewIds: string[] = [];
   let finished = false;
+  let nudged = false;
 
   // An open-ended request must get exactly one clarifying question. The reply
   // is held until the turn ends (it is short), then trimmed to one question.
   let held = "";
-  const onText = gate.openEnded ? (text: string) => void (held += text) : (text: string) => emit("token", { text });
+  let sawText = false;
+  const onText = (text: string) => {
+    if (text.trim()) sawText = true;
+    if (gate.openEnded) held += text;
+    else emit("token", { text });
+  };
   const flush = () => {
     if (!held) return;
     emit("token", { text: toSingleQuestion(held) });
@@ -493,6 +504,16 @@ export async function runChat(opts: {
       if (turn.model) answeredBy = turn.model;
       contents.push({ role: "model", parts: turn.parts.length ? turn.parts : [{ text: turn.text }] });
       if (turn.calls.length === 0) {
+        // A model sometimes ends a turn with no text at all. Ask once more for
+        // a reply; if it is still empty, say so instead of an empty bubble.
+        if (!turn.text.trim() && !nudged && step < MAX_STEPS) {
+          nudged = true;
+          contents.pop();
+          const last = contents[contents.length - 1];
+          last.parts = [...(last.parts ?? []), { text: EMPTY_REPLY_NUDGE }];
+          continue;
+        }
+        if (!turn.text.trim() && !sawText) emit("token", { text: EMPTY_REPLY_FALLBACK });
         flush();
         finished = true;
         return done(step, "complete");

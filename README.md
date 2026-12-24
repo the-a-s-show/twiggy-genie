@@ -288,7 +288,7 @@ default `gemini-3.8-flash`) in `apps/server/.env`; without a key it answers
 If the model answers 429 (quota used up), 503 (overloaded) or 404 (retired), the chat
 rests it and tries the next one in `GEMINI_FALLBACK_MODELS` (default
 `gemini-3.1-flash-lite,gemini-3.5-flash`). A call that sends nothing for
-`GEMINI_STALL_TIMEOUT_SEC` (default 45) is cancelled and handled the same way, so a
+`GEMINI_STALL_TIMEOUT_SEC` (default 20) is cancelled and handled the same way, so a
 hung stream can't leave the chat waiting. If it stalls after text has been shown, the
 `error` event is `LLM_TIMEOUT`. If every model is unavailable, the `error`
 event says why (`LLM_QUOTA_EXCEEDED`, `LLM_OVERLOADED`, `LLM_MODEL_NOT_FOUND`) and

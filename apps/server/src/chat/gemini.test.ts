@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { classifyGeminiError, createGeminiModel, GeminiStallError, LlmUnavailableError } from "./gemini.js";
+import { classifyGeminiError, createGeminiModel, GeminiStallError, isNetworkError, LlmUnavailableError } from "./gemini.js";
 
 const apiError = (code: number, extra = "") =>
   new Error(`{"error":{"code":${code},"message":"x"${extra}}}`);
@@ -90,5 +90,49 @@ describe("stall timeout", () => {
 
   it("classifies a stall as overloaded", () => {
     assert.deepEqual(classifyGeminiError(new GeminiStallError("a", 45_000)), { reason: "overloaded", cooldownSec: 30 });
+  });
+});
+
+describe("network errors", () => {
+  /** What undici throws when DNS fails: TypeError("fetch failed") with the system error as its cause. */
+  const dnsFailure = () => {
+    const cause = Object.assign(new Error("getaddrinfo ENOTFOUND generativelanguage.googleapis.com"), { code: "ENOTFOUND" });
+    return new TypeError("fetch failed", { cause });
+  };
+
+  it("recognises DNS, connection and socket failures", () => {
+    assert.equal(isNetworkError(dnsFailure()), true);
+    assert.equal(isNetworkError(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" })), true);
+    assert.equal(isNetworkError(new TypeError("fetch failed", { cause: Object.assign(new Error("x"), { code: "UND_ERR_SOCKET" }) })), true);
+    assert.equal(isNetworkError(new Error("wrapped", { cause: dnsFailure() })), true);
+  });
+
+  it("does not treat API or programming errors as network errors", () => {
+    assert.equal(isNetworkError(apiError(400)), false);
+    assert.equal(isNetworkError(new TypeError("Cannot read properties of undefined")), false);
+    assert.equal(isNetworkError(undefined), false);
+  });
+
+  it("classifies a network failure as a short overload", () => {
+    assert.deepEqual(classifyGeminiError(dnsFailure()), { reason: "overloaded", cooldownSec: 10 });
+  });
+
+  it("moves to the next model when one cannot be reached, and reports unavailable when none can", async () => {
+    const calls: string[] = [];
+    const client = {
+      models: {
+        generateContentStream: (async ({ model }: { model: string }) => {
+          calls.push(model);
+          if (model === "a" || model === "c") throw dnsFailure();
+          return (async function* () {
+            yield { candidates: [{ content: { parts: [{ text: `hello from ${model}` }] } }] };
+          })();
+        }) as never,
+      },
+    };
+    const step = (models: string[]) =>
+      createGeminiModel("k", models, { client }).step({ system: "", contents: [], tools: [], signal: new AbortController().signal, onText: () => {} });
+    assert.equal((await step(["a", "b"])).text, "hello from b");
+    await assert.rejects(step(["c"]), (err: unknown) => err instanceof LlmUnavailableError && err.reason === "overloaded");
   });
 });

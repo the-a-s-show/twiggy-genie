@@ -75,7 +75,7 @@ export function classifyGroqStatus(status: number, retryAfter: string | null): {
 }
 
 export interface GroqModelOptions {
-  /** Default 45 s, as for Gemini. */
+  /** Default 20 s, as for Gemini. */
   stallTimeoutMs?: number;
   baseUrl?: string;
   /** For tests: stands in for fetch. */
@@ -134,7 +134,7 @@ export function createGroqModel(apiKey: string, model: string, options: GroqMode
 
 function createGroqModelOnce(apiKey: string, model: string, options: GroqModelOptions = {}): ChatModel {
   const doFetch = options.fetch ?? fetch;
-  const stallMs = options.stallTimeoutMs ?? 45_000;
+  const stallMs = options.stallTimeoutMs ?? 20_000;
   const url = `${options.baseUrl ?? GROQ_BASE_URL}/chat/completions`;
   let restUntil = 0;
 
