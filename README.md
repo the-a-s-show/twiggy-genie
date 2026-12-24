@@ -10,6 +10,34 @@ AI-powered food ordering over MCP. npm-workspaces monorepo:
 | `evals/` | Eval results: `results.md` (summary) and `results.json` (full transcripts) |
 | `docker-compose.yml` | Server and web containers; see [Docker](#docker) |
 
+## Tech stack
+
+- **Language:** TypeScript throughout, server and web app.
+- **Server:** Node.js 22, Express 5, Prisma on SQLite, Zod for validating every input.
+- **Web app:** React 19, built with Vite and styled with Tailwind CSS.
+- **AI framework:** none. The agent loop is our own code
+  ([`apps/server/src/chat/agent.ts`](apps/server/src/chat/agent.ts)): it sends the
+  conversation to the model, runs the tool calls, applies the code gates (a
+  preview before ordering, the amount confirmed above ₹2,000, injected text
+  ignored) and repeats for up to 8 steps. No LangChain, LangGraph or Vercel AI
+  SDK, so the guardrails cannot be bypassed and every step is visible.
+
+| SDK | Used for |
+| --- | --- |
+| [`@modelcontextprotocol/sdk`](https://github.com/modelcontextprotocol/typescript-sdk) (official MCP TypeScript SDK) | Genie's MCP server |
+| [`@google/genai`](https://github.com/googleapis/js-genai) (Google's Gemini SDK) | Chat and voice transcription with Gemini |
+
+Groq (optional fallback for chat and voice) has no SDK here: its
+OpenAI-compatible API is called with `fetch` in
+[`apps/server/src/chat/groq.ts`](apps/server/src/chat/groq.ts).
+
+**MCP:** Genie is itself an MCP server, built with the official SDK and served at
+`/mcp` over stateless Streamable HTTP, with a per-user bearer token. It
+exposes 8 tools (each with an input and output schema), 3 resources and 2
+prompts, plus RFC 9728 discovery metadata; see [MCP server](#mcp-server). It
+works with MCP Inspector, Claude Code and Claude Desktop (through `mcp-remote`).
+Genie's own chat uses the same 8 tools, with the same checks, as any MCP client.
+
 ## Quick start
 
 ```bash
