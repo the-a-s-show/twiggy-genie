@@ -62,6 +62,145 @@ prompts, plus RFC 9728 discovery metadata; see [MCP server](#mcp-server). It
 works with MCP Inspector, Claude Code and Claude Desktop (through `mcp-remote`).
 Genie's own chat uses the same 8 tools, with the same checks, as any MCP client.
 
+## Architecture
+
+The web chat and outside MCP clients go through the same 8 tools and the same commerce core, so every safety check applies to both. The diagrams below are drawn by GitHub from Mermaid.
+
+### System overview
+
+```mermaid
+flowchart TB
+  subgraph Clients
+    WEB["Web app<br/>React 19 + Vite + Tailwind<br/>chat · voice · cart · tracker · group orders"]
+    MCPC["MCP clients and the evaluator<br/>MCP Inspector · Claude Desktop · Claude Code"]
+  end
+
+  subgraph Server["Express 5 server (Node 22, TypeScript)"]
+    MW["Security headers → CORS → JSON body limit<br/>→ rate limits → JWT auth → Zod validation"]
+    AUTH["/api/auth and /api/eval/token<br/>signup · login · profile"]
+    API["/api REST<br/>cart · orders · group · SSE order stream"]
+    CHAT["/api/chat and /api/transcribe<br/>reply streamed over SSE"]
+    MCPS["/mcp<br/>MCP SDK, stateless Streamable HTTP"]
+    AGENT["Genie agent (chat/agent.ts)<br/>own agent loop + code gates"]
+    TOOLS["8 shared tools (mcp/tools.ts)<br/>search_restaurants · get_menu · add_to_cart · view_cart<br/>preview_order · place_order · track_order · cancel_order"]
+    CORE["Commerce core<br/>commerce · guardrails · group · simulator<br/>diet, allergen and open-hours checks · ₹2,000 gate<br/>HMAC-sealed preview · cart re-check · audit log"]
+    DB[("Prisma 6 → SQLite")]
+  end
+
+  subgraph AI["AI providers"]
+    GEM["Gemini (@google/genai)<br/>chat and voice transcription"]
+    GROQ["Groq (fetch, OpenAI-compatible)<br/>gpt-oss-120b · Whisper"]
+  end
+
+  WEB -->|"HTTPS /api"| MW
+  MCPC -->|"HTTPS /mcp, Bearer token"| MW
+  MW --> AUTH
+  MW --> API
+  MW --> CHAT
+  MW --> MCPS
+  CHAT --> AGENT
+  AGENT -->|"tool calls"| TOOLS
+  MCPS --> TOOLS
+  TOOLS --> CORE
+  API --> CORE
+  AUTH --> DB
+  CORE --> DB
+  AGENT -->|"model steps"| GEM
+  GEM -.->|"quota, overload, stall or network error"| GROQ
+```
+
+### A chat turn
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor U as User
+  participant W as Web app
+  participant C as /api/chat
+  participant A as Genie agent
+  participant M as Gemini, then Groq
+  participant T as Tools and commerce core
+
+  opt Voice input
+    W->>C: POST /api/transcribe (audio)
+    C-->>W: text (Gemini, or Groq Whisper)
+  end
+  U->>W: "2 idli sambar from Chaat Darbar 34"
+  W->>C: POST /api/chat (JWT)
+  C->>A: runChat()
+  A->>A: Build the prompt: profile, meal time and weather,<br/>last orders, usual restaurant, cart, pending preview, rules
+  loop Until the model replies with text
+    A->>M: model step (20 s stall limit, then the next model)
+    M-->>A: tool call
+    A->>A: Code gates: preview from an earlier turn + explicit yes,<br/>₹2,000 amount confirmed, no fake system confirmation
+    A->>T: runTool()
+    T-->>A: result (merchant text wrapped as untrusted data)
+  end
+  M-->>A: reply text
+  A-->>W: SSE tokens, tool trace, order card, "done" (model, tokens, latency)
+  Note over A: A preview made in a turn that didn't finish is withdrawn
+```
+
+### Order pipeline
+
+```mermaid
+flowchart LR
+  S["search_restaurants<br/>city · diet · allergens<br/>open hours · name match"] --> G["get_menu"]
+  G --> ADD["add_to_cart<br/>diet, allergen and quantity checks"]
+  ADD --> V["view_cart"]
+  V --> P["preview_order<br/>total + ₹30 delivery<br/>HMAC-sealed confirmationId"]
+  P -->|"user says yes"| PO{"place_order checks<br/>seal valid · cart unchanged<br/>₹2,000 amount confirmed"}
+  PO -->|"fails"| R["Refused: CONFIRMATION_INVALID<br/>CART_CHANGED · CART_SNAPSHOT_INVALID"]
+  PO -->|"passes"| PL["PLACED"]
+  PL --> AC["ACCEPTED"] --> PR["PREPARING"] --> OD["OUT_FOR_DELIVERY"] --> DL["DELIVERED"]
+  PL -.->|"cancel_order"| CX["CANCELLED"]
+  AC -.->|"cancel_order"| CX
+  DL -.- SSE["Each step pushed live over SSE<br/>to the tracker and the order card"]
+```
+
+The simulator moves an order one step every 10–15 s. After ACCEPTED, `cancel_order` returns `ORDER_NOT_CANCELLABLE`.
+
+### MCP and the evaluator
+
+```mermaid
+sequenceDiagram
+  participant E as Evaluator or MCP client
+  participant S as Twiggy server
+  participant T as Same 8 tools
+
+  E->>S: POST /api/eval/token {diet, allergens, city, budget}
+  S-->>E: {token}
+  E->>S: POST /mcp without a token
+  S-->>E: 401, WWW-Authenticate points to /.well-known/oauth-protected-resource
+  E->>S: POST /mcp, Authorization: Bearer token
+  Note over E,S: initialize · tools/list · resources · prompts
+  E->>S: tools/call get_menu R001, add_to_cart D0001, ...
+  S->>T: runTool(), same checks as the chat
+  T-->>S: result
+  S-->>E: structuredContent matching each tool's outputSchema
+```
+
+### Data, eval and deploy pipelines
+
+```mermaid
+flowchart LR
+  subgraph Data
+    J["data/restaurants.json<br/>data/dishes.json"] --> SEED["db/seed.ts"] --> SQL[("SQLite")]
+  end
+  subgraph Eval
+    I["data/intents.json<br/>40 official intents"] --> RUN["evals/run_evals.ts<br/>a real chat per intent"] --> RES["evals/results.json<br/>evals/results.md"]
+  end
+  subgraph Deploy
+    PUSH["git push main"] --> RB["Railway builds the root Dockerfile<br/>web app + server in one image"]
+    RB --> EP["deploy-entrypoint.sh<br/>volume writable, runs as node"]
+    EP --> ST["Seed on start → healthcheck /api/health"]
+    ST --> LIVE["twiggyserver-production.up.railway.app"]
+  end
+  subgraph Local
+    DC["docker compose<br/>nginx web :5173 → server :3001<br/>SQLite volume"]
+  end
+```
+
 ## Quick start
 
 ```bash
