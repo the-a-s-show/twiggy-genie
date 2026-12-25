@@ -516,6 +516,15 @@ Besides the prompt rules, the chat agent enforces these in code
 - `add_to_cart` is refused (`CLARIFY_FIRST`) in a turn whose message only leaves
   the choice to Genie ("order food", "I'm hungry, surprise me", "kuch bhi"), so it
   suggests options and asks one question instead of picking.
+- A cart holds one restaurant. When it already has dishes from another
+  restaurant, `add_to_cart` from a new one (with `replaceCart: true` or
+  without) is refused with `CART_REPLACE_CONFIRMATION_REQUIRED` until the user
+  agrees: they say so themselves ("clear my cart and…", "replace it", "cart khali
+  kar do"), or answer yes to Genie asking about that cart. Removing the old dishes
+  one by one to get round it is refused too; a dish can only be taken out when the
+  user asked (by name or "remove…"). A preview made in a turn that ends on this
+  question is withdrawn, so the "yes" to replacing can't place the old cart.
+  MCP clients are unaffected: `replaceCart` there works as documented.
 
 These checks understand English and Hinglish confirmations and negations (see
 [Features](#features)). Voice input sends the transcript as an ordinary message,
@@ -772,7 +781,8 @@ These events go to stdout as one JSON line each,
 
 - Guardrail blocks: `DIET_CONFLICT`, `ALLERGEN_CONFLICT`, `RESTAURANT_CLOSED`,
   `CLARIFY_FIRST`, `HIGH_VALUE_CONFIRMATION_REQUIRED`,
-  `USER_CONFIRMATION_REQUIRED`, `CART_CHANGED`, `CART_SNAPSHOT_INVALID`.
+  `USER_CONFIRMATION_REQUIRED`, `CART_REPLACE_CONFIRMATION_REQUIRED`, `CART_CHANGED`,
+  `CART_SNAPSHOT_INVALID`.
 - Every `place_order` attempt (placed or refused), from chat or MCP.
 - Rate-limit hits.
 - OTP requests, successes, failures and lockouts.

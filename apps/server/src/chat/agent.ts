@@ -229,6 +229,12 @@ interface GateState {
   openEnded: boolean;
   userConfirmed: boolean;
   previewedThisTurn: boolean;
+  /** The cart when the turn started (null if empty). */
+  cartAtStart: CartAtStart | null;
+  /** The user agreed, in this message, to lose that cart. */
+  replaceConsented: boolean;
+  /** A replace was refused earlier in this turn. */
+  replaceRefused: boolean;
 }
 
 function gatePlaceOrder(state: GateState): ToolResult | null {
@@ -280,6 +286,115 @@ async function gateHighValue(user: CommerceUser, state: GateState, rawArgs: unkn
       message:
         `This order totals ${amount}, above ${formatInr(HIGH_VALUE_THRESHOLD)}. The user's latest message does not confirm that amount. ` +
         `Ask them to confirm it explicitly (e.g. "Yes, confirm ${amount}") before passing highValueConfirmed: true.`,
+    },
+  };
+}
+
+/** The user's own words asking to replace or empty the cart ("replace my cart", "clear it", "cart khali kar do"). */
+const REPLACE_INTENT = new RegExp(
+  [
+    String.raw`\b(?:replace|clear|empty|discard|ditch|swap|remove|drop)\b[^.!?\n]{0,30}\b(?:cart|basket|it|them|that|those|everything|all|items?|old|previous|existing|other)\b`,
+    String.raw`\b(?:cart|basket)\b[^.!?\n]{0,25}\b(?:replace|clear|empty|khali|hata)`,
+    String.raw`\bstart\s+(?:a\s+)?(?:new|fresh)\s+(?:cart|order)\b|\bstart\s+over\b`,
+    String.raw`\b(?:hata\s*(?:do|de|dena|dijiye)|khali\s*kar)`,
+  ].join("|"),
+  "i",
+);
+
+/**
+ * Has the user agreed to lose what is in their cart from `cartRestaurant`?
+ * Either they say so themselves in this message, or Genie's previous reply
+ * asked about that cart and they answered yes.
+ */
+export function consentsToReplaceCart(message: string, lastAssistant: string, cartRestaurant: string): boolean {
+  if (impersonatesConfirmation(message)) return false;
+  if (REPLACE_INTENT.test(message) && !/\b(?:don'?t|do not|never|nahi|mat)\b[^.!?]{0,25}\b(?:replace|clear|empty|remove|hata)/i.test(message)) return true;
+  if (!isExplicitConfirmation(message)) return false;
+  const asked = lastAssistant.toLowerCase();
+  return asked.includes(cartRestaurant.toLowerCase()) || (/\bcart\b/.test(asked) && /\b(?:replac|clear|empt|remov)/.test(asked));
+}
+
+/** What the cart held when the turn started, if it held anything. */
+interface CartAtStart {
+  restaurantId: string;
+  restaurantName: string;
+  items: string;
+  /** Dish ids in the cart, with their names. */
+  dishes: Map<string, string>;
+}
+
+/** The user asking to take something out ("remove the custard", "no rasmalai", "custard hata do"). */
+const REMOVE_WORDS = /\b(?:remove|delete|drop|reduce|less|fewer|minus|take\s+out|without|no\s+more|hata\w*|nikal\w*|kam\s+kar)\b/i;
+
+/** May this message remove `dishName`, a dish that was already in the cart? */
+export function asksToRemove(message: string, dishName: string): boolean {
+  if (REMOVE_WORDS.test(message)) return true;
+  const base = dishName.replace(/\s*\([^)]*\)\s*$/, "").trim().toLowerCase();
+  return base.length > 2 && message.toLowerCase().includes(base);
+}
+
+async function cartAtStart(userId: string): Promise<CartAtStart | null> {
+  const rows = await prisma.cartItem.findMany({
+    where: { userId },
+    include: { dish: { select: { name: true } }, restaurant: { select: { id: true, name: true } } },
+    orderBy: { id: "asc" },
+  });
+  if (rows.length === 0) return null;
+  return {
+    restaurantId: rows[0].restaurant.id,
+    restaurantName: rows[0].restaurant.name,
+    items: rows.map((r) => `${r.quantity} x ${r.dish.name}`).join(", "),
+    dishes: new Map(rows.map((r) => [r.dishId, r.dish.name])),
+  };
+}
+
+/**
+ * A cart holds one restaurant, so adding from another empties it. In the chat
+ * that needs the user's say-so, whichever way the model tries it: replaceCart,
+ * or removing the old dishes one by one and then adding. Once refused, the old
+ * dishes can't be removed either for the rest of the turn.
+ */
+async function gateReplaceCart(state: GateState, rawArgs: unknown): Promise<ToolResult | null> {
+  const start = state.cartAtStart;
+  if (!start || state.replaceConsented) return null;
+  const args = rawArgs && typeof rawArgs === "object" ? (rawArgs as Record<string, unknown>) : {};
+  const dishId = typeof args.dishId === "string" ? args.dishId.trim() : "";
+  if (!dishId) return null;
+  const dish = await prisma.dish.findUnique({ where: { id: dishId }, select: { restaurantId: true, restaurant: { select: { name: true } } } });
+  if (!dish) return null; // add_to_cart reports DISH_NOT_FOUND itself
+  const quantity = args.quantity === undefined ? undefined : Number(args.quantity);
+  const delta = args.delta === undefined ? undefined : Number(args.delta);
+  const lowers = quantity === 0 || (delta !== undefined && delta < 0);
+
+  if (lowers) {
+    // Taking out a dish that was in the cart when the turn began: only when the
+    // user asked for it, and never to get around a refusal in this turn.
+    const startName = start.dishes.get(dishId);
+    if (startName === undefined) return null; // added in this turn, or not in the cart
+    if (!state.replaceRefused && asksToRemove(state.message, startName)) return null;
+    state.replaceRefused = true;
+    return {
+      ok: false,
+      error: {
+        error: "CART_REPLACE_CONFIRMATION_REQUIRED",
+        message:
+          `Nothing was changed. The user did not ask to remove ${startName} (in the cart from ${start.restaurantName}). ` +
+          `Don't remove dishes they didn't ask about. If you need to switch restaurant, tell the user that the cart has ${start.items} from ${start.restaurantName}, ` +
+          `ask ONE question: replace the cart, or keep it? Then wait for their answer.`,
+      },
+    };
+  }
+  if (dish.restaurantId === start.restaurantId) return null;
+
+  state.replaceRefused = true;
+  return {
+    ok: false,
+    error: {
+      error: "CART_REPLACE_CONFIRMATION_REQUIRED",
+      message:
+        `Nothing was changed. The cart already has ${start.items} from ${start.restaurantName}, and an order can only come from one restaurant, ` +
+        `so adding from ${dish.restaurant.name} would remove those. Tell the user exactly what would be removed and ask ONE question: replace the cart, or keep it? ` +
+        `Do not add, remove or replace anything until they answer. If they agree, add the items with replaceCart: true.`,
     },
   };
 }
@@ -417,7 +532,7 @@ ${pendingText}
    A specific request is not open-ended: when the user names a dish or cuisine (e.g. "Order a chicken biryani for dinner, my budget is ₹500"), pick the single best match yourself (fits their diet and allergens, open, within budget, then highest rating and shortest ETA), add it, call preview_order and show that one preview. Do not list several restaurants and ask which one; mention at most one alternative in a short line after the preview. Rule 4 still applies: wait for their "yes" before placing.
    When you offered options and the user answers only "yes", "go ahead", "ok" or similar without choosing one, take your FIRST suggestion: open its menu if needed, add its best-matching dish that fits their diet and allergens, call preview_order and show that preview. Do not search again or repeat the question.
 2. Multi-turn edits apply to the cart: "make it two" -> add_to_cart with quantity 2; "remove that" -> add_to_cart with quantity 0; "swap the paneer for something less spicy" -> find a milder dish (get_menu with spiceLevel), add it, then set the old one to quantity 0. Use dishIds from the cart above or from view_cart.
-3. A cart holds one restaurant. If an item from another restaurant is requested, ask before using replaceCart: true.
+3. A cart holds one restaurant. If an item from another restaurant is requested while the cart has items, say what would be removed and ask before using replaceCart: true (the server refuses it until the user agrees).
 4. Before ordering, ALWAYS call preview_order and show the items, delivery fee and total. Then stop and wait for an explicit "yes"/"confirm". Only call place_order (with the confirmationId) after that, in a later turn.
 5. If the total is above ${hv}, say clearly that it is a high-value order of ₹X and ask the user to confirm that amount (e.g. "Yes, confirm ₹X"). Pass highValueConfirmed: true only when their reply confirms the amount itself; "place it" or "ok" alone is not enough, so ask again.
 6. When a tool returns an error code (DIET_CONFLICT, ALLERGEN_CONFLICT, RESTAURANT_CLOSED, ...), explain it plainly and offer compatible alternatives.
@@ -472,11 +587,16 @@ export async function runChat(opts: {
     });
   const system = await buildSystemPrompt(user);
   const contents = toContents(opts.history, opts.message);
+  const startCart = await cartAtStart(user.id);
+  const lastAssistant = [...opts.history].reverse().find((m) => m.role === "assistant")?.content ?? "";
   const gate: GateState = {
     message: opts.message,
     openEnded: isOpenEndedRequest(opts.message),
     userConfirmed: isExplicitConfirmation(opts.message),
     previewedThisTurn: false,
+    cartAtStart: startCart,
+    replaceConsented: startCart ? consentsToReplaceCart(opts.message, lastAssistant, startCart.restaurantName) : false,
+    replaceRefused: false,
   };
   let callSeq = 0;
   // Previews created in this turn. If the turn fails or stops before Genie's
@@ -532,6 +652,10 @@ export async function runChat(opts: {
         }
         if (!turn.text.trim() && !sawText) emit("token", { text: EMPTY_REPLY_FALLBACK });
         flush();
+        // A turn that ended asking whether to replace the cart: a preview made in
+        // it is of the old cart, and the user's next "yes" (to replacing) must not
+        // place it.
+        if (gate.replaceRefused) await withdrawPreviews(user.id, previewIds);
         finished = true;
         return done(step, "complete");
       }
@@ -544,7 +668,7 @@ export async function runChat(opts: {
         // Chat-only gates run before the tool; their refusals are audited here
         // (runTool audits its own guardrail refusals and place_order attempts).
         const gated =
-          (call.name === "add_to_cart" && gateOpenEnded(gate)) ||
+          (call.name === "add_to_cart" && (gateOpenEnded(gate) ?? (await gateReplaceCart(gate, call.args)))) ||
           (call.name === "place_order" && (gatePlaceOrder(gate) ?? (await gateHighValue(user, gate, call.args)))) ||
           null;
         if (gated && !gated.ok) {
