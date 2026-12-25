@@ -70,6 +70,7 @@ export const api = {
   login: (email: string, password: string) => request<{ token: string; user: User }>("POST", "/api/auth/login", { email, password }),
   me: () => request<{ user: User }>("GET", "/api/auth/me"),
   updateProfile: (input: ProfileInput) => request<{ user: User }>("PUT", "/api/auth/profile", input),
+  deleteAccount: (password: string) => request<{ deleted: true }>("DELETE", "/api/auth/account", { password }),
 
   getCart: () => request<Cart>("GET", "/api/cart"),
   clearCart: () => request<{ cart: Cart }>("DELETE", "/api/cart"),

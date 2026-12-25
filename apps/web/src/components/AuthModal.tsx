@@ -113,7 +113,17 @@ export function AuthModal({ onClose }: { onClose?: () => void }) {
         <Button type="submit" loading={busy} className="w-full">
           {mode === "login" ? "Log in" : "Create account"}
         </Button>
-        {mode === "signup" && <p className="text-center text-xs text-stone-500">You can add allergens and a budget in your profile next.</p>}
+        {mode === "signup" && (
+          <>
+            <p className="text-center text-xs text-stone-500">You can add allergens and a budget in your profile next.</p>
+            <p className="rounded-lg bg-stone-50 px-3 py-2 text-xs leading-relaxed text-stone-600 ring-1 ring-stone-200">
+              <span className="font-medium text-stone-700">Privacy:</span> Genie's replies come from Google Gemini, with Groq as a backup. Each
+              message sends them your name, diet, allergens, city, budget and recent orders, and Google's free tier may use that to improve
+              its products. Your email, password and address are never sent. This is a demo, so please don't enter anything private. You can
+              delete your account at any time from your profile.
+            </p>
+          </>
+        )}
       </form>
     </Modal>
   );

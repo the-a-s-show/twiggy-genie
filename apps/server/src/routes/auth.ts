@@ -9,6 +9,7 @@ import { AllergensSchema, BudgetSchema, CitySchema, DietSchema } from "../lib/do
 import { stringifyStringArray } from "../lib/json.js";
 import { signToken } from "../lib/jwt.js";
 import { prisma } from "../lib/prisma.js";
+import { audit } from "../lib/audit.js";
 import { toPublicUser } from "../lib/user.js";
 import { otpLimiter } from "../middleware/limits.js";
 import { authedUser, requireAuth } from "../middleware/requireAuth.js";
@@ -48,6 +49,8 @@ const ProfileSchema = z
   .partial()
   .strict()
   .refine((v) => Object.keys(v).length > 0, { message: "Provide at least one field to update" });
+
+const DeleteAccountSchema = z.object({ password: z.string().min(1).max(72) }).strict();
 
 const EvalTokenSchema = z.object({
   diet: DietSchema,
@@ -127,6 +130,30 @@ authRouter.put("/auth/profile", requireAuth, async (req, res) => {
 
   const user = await prisma.user.update({ where: { id: current.id }, data });
   res.json({ user: toPublicUser(user) });
+});
+
+/**
+ * DELETE /api/auth/account {password} -> 200 {deleted: true}
+ * Deletes the signed-in user and, by cascade, their cart, previews, orders,
+ * group orders (with the guests' items) and OTP codes. The password is asked
+ * again so a token left in a shared browser can't erase the account. A wrong
+ * password is 403, not 401, so the web app doesn't log the user out for it.
+ */
+authRouter.delete("/auth/account", requireAuth, async (req, res) => {
+  const body = parseOr400(DeleteAccountSchema, req.body, res);
+  if (!body) return;
+  const current = authedUser(req);
+
+  const user = await prisma.user.findUnique({ where: { id: current.id }, select: { passwordHash: true } });
+  if (!user || !(await bcrypt.compare(body.password, user.passwordHash))) {
+    res.status(403).json({ error: "WRONG_PASSWORD", message: "That password is not right." });
+    return;
+  }
+
+  // deleteMany: a second, simultaneous request finds nothing instead of throwing.
+  await prisma.user.deleteMany({ where: { id: current.id } });
+  audit({ event: "account_deleted", userId: current.id });
+  res.json({ deleted: true });
 });
 
 /**

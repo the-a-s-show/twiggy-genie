@@ -36,7 +36,8 @@ export type AuditEvent =
       highValueConfirmed?: boolean;
     }
   | { event: "rate_limited"; bucket: string; key: string; path: string }
-  | { event: "otp_requested" | "otp_verified" | "otp_failed" | "otp_locked"; userId: string; attemptsLeft?: number };
+  | { event: "otp_requested" | "otp_verified" | "otp_failed" | "otp_locked"; userId: string; attemptsLeft?: number }
+  | { event: "account_deleted"; userId: string };
 
 const SECRET_KEY = /(pass(word)?|secret|token|authori[sz]ation|cookie|api[-_]?key|otp|code_?hash|devOtpHint|^code$)/i;
 const SECRET_VALUE: [RegExp, string][] = [

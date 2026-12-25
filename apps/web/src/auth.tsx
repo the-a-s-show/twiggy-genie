@@ -10,6 +10,8 @@ interface AuthState {
   signup: (input: { email: string; password: string; name: string } & ProfileInput) => Promise<void>;
   logout: () => void;
   updateProfile: (input: ProfileInput) => Promise<void>;
+  /** Deletes the account and everything stored with it, then signs out. */
+  deleteAccount: (password: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -57,6 +59,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       updateProfile: async (input) => {
         const { user } = await api.updateProfile(input);
         setUser(user);
+      },
+      deleteAccount: async (password) => {
+        await api.deleteAccount(password);
+        localStorage.removeItem("twiggy.guestName");
+        logout();
       },
     }),
     [user, loading, logout],

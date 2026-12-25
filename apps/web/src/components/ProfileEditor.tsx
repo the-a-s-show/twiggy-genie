@@ -72,6 +72,67 @@ function TagInput({ value, onChange }: { value: string[]; onChange: (v: string[]
   );
 }
 
+function DeleteAccount() {
+  const { deleteAccount } = useAuth();
+  const [open, setOpen] = useState(false);
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function confirm() {
+    setError(null);
+    setBusy(true);
+    try {
+      await deleteAccount(password);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete the account");
+      setBusy(false);
+    }
+  }
+
+  if (!open) {
+    return (
+      <div className="border-t border-stone-200 pt-3">
+        <button type="button" onClick={() => setOpen(true)} className="text-xs font-medium text-red-700 hover:underline">
+          Delete my account
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-2 rounded-lg bg-red-50 p-3 ring-1 ring-red-200" role="group" aria-label="Delete account">
+      <p className="text-sm text-red-800">
+        This deletes your profile, cart, orders and group orders for good. It can't be undone.
+      </p>
+      <input
+        className={inputClass}
+        type="password"
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            if (password) void confirm();
+          }
+        }}
+        placeholder="Your password"
+        aria-label="Password to confirm"
+        autoComplete="current-password"
+        maxLength={72}
+      />
+      {error && <p className="text-sm text-red-700">{error}</p>}
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="secondary" size="sm" onClick={() => (setOpen(false), setPassword(""), setError(null))}>
+          Keep account
+        </Button>
+        <Button type="button" variant="danger" size="sm" loading={busy} disabled={!password} onClick={() => void confirm()}>
+          Delete forever
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function ProfileEditor({ onClose }: { onClose: () => void }) {
   const { user, updateProfile } = useAuth();
   const [form, setForm] = useState({
@@ -176,6 +237,9 @@ export function ProfileEditor({ onClose }: { onClose: () => void }) {
           </Button>
         </div>
       </form>
+      <div className="mt-4">
+        <DeleteAccount />
+      </div>
     </Modal>
   );
 }

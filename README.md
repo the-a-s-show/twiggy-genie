@@ -661,6 +661,7 @@ All bodies are JSON. Protected routes need `Authorization: Bearer <token>`.
 | POST | `/api/auth/login` | public | `email, password` |
 | GET | `/api/auth/me` | bearer | |
 | PUT | `/api/auth/profile` | bearer | any of `address, city, diet, allergens, defaultBudget` |
+| DELETE | `/api/auth/account` | bearer | `password` |
 | POST | `/api/eval/token` | public | `diet, allergens, city, budget` |
 | GET | `/api/auth/otp/status` | bearer | |
 | POST | `/api/auth/otp/request` | bearer | |
@@ -681,6 +682,31 @@ curl -X POST localhost:3001/api/eval/token -H 'content-type: application/json' \
 Each call creates a fresh user with a random email and an unusable password.
 City coordinates come from a built-in table of Indian cities, then from the
 centroid of seeded restaurants in that city, otherwise `null`.
+
+### Deleting an account
+
+`DELETE /api/auth/account` with `{"password": "..."}` deletes the signed-in
+user and, with them, their cart, order previews, orders, group orders (with the
+guests' items) and OTP codes. It returns `{"deleted": true}`, and the old token
+then gets 401 everywhere. The password is asked again so a token left in a
+shared browser can't erase the account. A wrong password returns
+`403 WRONG_PASSWORD`, not 401, so the web app doesn't log the user out. In the
+web app it's **Delete my account** at the bottom of the profile. Eval-token
+users have no usable password, so they can't be deleted this way.
+
+## Your data
+
+| Where | What |
+| --- | --- |
+| SQLite on the server (`DATABASE_URL`; on Railway, the volume at `/var/lib/twiggy`) | profile (email, name, address, city, diet, allergens, budget), a bcrypt hash of the password, cart, order previews, orders, group orders with each guest's name, OTP code hashes |
+| The user's browser (localStorage) | the login token (7 days, `JWT_EXPIRES_IN`), a group guest's name, a voice setting |
+| Google Gemini, and Groq when it's the fallback | each chat message with the recent history, and a system prompt with the user's name, diet, allergens, city, budget, last 3 orders and cart; voice clips for transcription |
+| Open-Meteo | the city centre's coordinates, for weather suggestions |
+
+- Chat messages and voice clips are not stored. The chat lives in the browser tab.
+- Email, password, address and the token are never sent to Gemini or Groq.
+- The audit log records user IDs, never emails, and strips passwords, tokens, OTP codes and keys.
+- Google's terms for the unpaid Gemini API let Google use prompts and responses to improve its products. The sign-up form says so, and asks people not to enter anything private.
 
 ## Security
 
